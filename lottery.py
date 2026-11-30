@@ -6,6 +6,7 @@
 结果不确定的抽奖请求，避免网络超时时重复消耗次数。
 """
 
+import random
 import time
 
 ACTIVITY_API = "/api/rest/lottery/tLottery/getBoostLottery"
@@ -19,6 +20,16 @@ CHECKIN_LOTTERY_TYPE = 6
 LOTTERY_ACTION_HEADERS = {"__LOTTERY_CH_": "1"}
 MAX_BATCH_COUNT = 100
 DRAW_INTERVAL_SECONDS = 0.8
+
+SPEED_MODE_HUMAN = "human"
+SPEED_MODE_FAST = "fast"
+DEFAULT_SPEED_MODE = SPEED_MODE_HUMAN
+VALID_SPEED_MODES = (SPEED_MODE_HUMAN, SPEED_MODE_FAST)
+
+FAST_INTERVAL_SECONDS = DRAW_INTERVAL_SECONDS
+HUMAN_INTERVAL_MIN = 5.0
+HUMAN_INTERVAL_MAX = 9.0
+SLEEP_SLICE_SECONDS = 0.25
 
 STATUS_WIN = 1
 STATUS_NO_WIN = 2
@@ -48,6 +59,44 @@ def validate_count(value):
     if count > MAX_BATCH_COUNT:
         raise LotteryError("单次批量最多抽取 %d 次" % MAX_BATCH_COUNT, "invalid_count")
     return count
+
+
+def validate_speed_mode(value):
+    """校验抽奖速度模式，空值默认为拟人节奏。"""
+    if value is None or value == "":
+        return DEFAULT_SPEED_MODE
+    if isinstance(value, bool) or not isinstance(value, str):
+        raise LotteryError("不支持的抽奖速度模式", "invalid_speed_mode")
+    mode = value.strip().lower()
+    if mode in VALID_SPEED_MODES:
+        return mode
+    raise LotteryError("不支持的抽奖速度模式", "invalid_speed_mode")
+
+
+def compute_draw_interval(speed_mode=DEFAULT_SPEED_MODE, rand=random.uniform):
+    """根据速度模式计算两次抽奖之间的等待秒数。"""
+    mode = validate_speed_mode(speed_mode)
+    if mode == SPEED_MODE_FAST:
+        return float(FAST_INTERVAL_SECONDS)
+    delay = float(rand(HUMAN_INTERVAL_MIN, HUMAN_INTERVAL_MAX))
+    return max(HUMAN_INTERVAL_MIN, min(HUMAN_INTERVAL_MAX, delay))
+
+
+def _sleep_interruptible(seconds, should_stop, sleep):
+    """支持在等待期间按切片提前响应停止请求。"""
+    if seconds <= 0:
+        return bool(should_stop and should_stop())
+    if not should_stop:
+        sleep(seconds)
+        return False
+    remaining = float(seconds)
+    while remaining > 0:
+        if should_stop():
+            return True
+        step = min(SLEEP_SLICE_SECONDS, remaining)
+        sleep(step)
+        remaining -= step
+    return bool(should_stop())
 
 
 def _raise_for_error(response):
@@ -174,9 +223,13 @@ def _emit(progress, state):
         pass
 
 
-def run_batch(cfg, call, count, progress=None, should_stop=None, sleep=time.sleep):
+def run_batch(
+    cfg, call, count, progress=None, should_stop=None,
+    sleep=time.sleep, speed_mode=DEFAULT_SPEED_MODE, rand=random.uniform,
+):
     """在用户确认后连续抽取；任何异常都停止，绝不自动重试抽奖请求。"""
     count = validate_count(count)
+    speed_mode = validate_speed_mode(speed_mode)
     activity = _activity(cfg, call)
     if activity.get("endState") != ACTIVITY_DOING:
         raise LotteryError("当前签到抽奖活动已结束", "ended")
@@ -202,6 +255,7 @@ def run_batch(cfg, call, count, progress=None, should_stop=None, sleep=time.slee
     _emit(progress, {
         "running": True, "requested": count, "completed": 0, "wins": 0,
         "results": [], "activity_name": activity_name, "error": None,
+        "speed_mode": speed_mode,
     })
 
     for index in range(1, count + 1):
@@ -258,10 +312,13 @@ def run_batch(cfg, call, count, progress=None, should_stop=None, sleep=time.slee
         _emit(progress, {
             "running": True, "requested": count, "completed": len(results),
             "wins": wins, "results": list(results), "activity_name": activity_name,
-            "error": None,
+            "error": None, "speed_mode": speed_mode,
         })
         if index < count:
-            sleep(DRAW_INTERVAL_SECONDS)
+            delay = compute_draw_interval(speed_mode, rand=rand)
+            if _sleep_interruptible(delay, should_stop, sleep):
+                stopped = True
+                break
 
     final_remaining = None
     try:
@@ -279,6 +336,7 @@ def run_batch(cfg, call, count, progress=None, should_stop=None, sleep=time.slee
         "remaining": final_remaining,
         "activity_name": activity_name,
         "stopped": stopped,
+        "speed_mode": speed_mode,
         "error": str(failure) if failure else None,
         "error_kind": failure.kind if failure else None,
     }

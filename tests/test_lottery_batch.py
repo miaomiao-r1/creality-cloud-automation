@@ -142,26 +142,70 @@ api = FakeApi(draws=[{"code": 0, "result": {"lotteryStatus": 99}}], times=[1, 1]
 result = lg.run_batch({}, api, 1, sleep=lambda _: None)
 check("未知状态保护性停止", result["error_kind"] == "data" and result["completed"] == 0)
 
+# 速度模式校验、间隔计算与可中断等待
+check("默认速度模式为 human", lg.validate_speed_mode(None) == "human" and lg.validate_speed_mode("") == "human")
+check("速度模式大小写及空白归一化", lg.validate_speed_mode(" FAST ") == "fast" and lg.validate_speed_mode("Human") == "human")
+for bad_mode in ("turbo", 123, True):
+    try:
+        lg.validate_speed_mode(bad_mode)
+        check("拒绝非法速度模式 %r" % (bad_mode,), False)
+    except lg.LotteryError as exc:
+        check("拒绝非法速度模式 %r" % (bad_mode,), exc.kind == "invalid_speed_mode")
+
+rand_calls = []
+def fake_rand(lo, hi):
+    rand_calls.append((lo, hi))
+    return 6.4
+
+check("拟人模式调用随机区间", lg.compute_draw_interval("human", rand=fake_rand) == 6.4 and rand_calls == [(5.0, 9.0)])
+check("拟人模式对极端随机值进行钳位", lg.compute_draw_interval("human", rand=lambda a, b: 1.0) == 5.0 and lg.compute_draw_interval("human", rand=lambda a, b: 99.0) == 9.0)
+rand_calls.clear()
+check("极速模式固定 0.8s 且不调用随机", lg.compute_draw_interval("fast", rand=fake_rand) == 0.8 and not rand_calls)
+
+human_sleeps = []
+api = FakeApi(draws=[win(), no_win(), win()], times=[3, 0])
+result = lg.run_batch({}, api, 3, should_stop=lambda: False, sleep=human_sleeps.append, rand=lambda a, b: 7.2)
+check("拟人批量返回速度模式", result["ok"] and result["speed_mode"] == "human" and len(draw_calls(api)) == 3)
+check("拟人批量按随机间隔切片睡眠", abs(sum(human_sleeps) - 14.4) < 1e-6 and all(0 < s <= lg.SLEEP_SLICE_SECONDS + 1e-9 for s in human_sleeps))
+
+fast_sleeps = []
+api = FakeApi(draws=[win(), no_win(), win()], times=[3, 0])
+result = lg.run_batch({}, api, 3, sleep=fast_sleeps.append, speed_mode="fast")
+check("极速批量返回速度模式", result["ok"] and result["speed_mode"] == "fast" and len(draw_calls(api)) == 3)
+check("极速批量总睡眠为 1.6s", abs(sum(fast_sleeps) - 1.6) < 1e-6)
+
+interrupt_sleeps = []
+def stop_after_two_slices():
+    return len(interrupt_sleeps) >= 2
+
+api = FakeApi(draws=[win(), win(), win()], times=[3, 2])
+result = lg.run_batch({}, api, 3, should_stop=stop_after_two_slices, sleep=interrupt_sleeps.append, rand=lambda a, b: 8.0)
+check("等待期间停止可提前中断", result["ok"] and result["stopped"] and len(draw_calls(api)) == 1)
+check("提前中断不等待完整动画时长", abs(sum(interrupt_sleeps) - 0.5) < 1e-6)
+
 # 后台任务管理器：真实线程生命周期，但抽取函数仍为模拟
 finished = threading.Event()
 job_calls = []
-def fake_job_batch(cfg, call, count, progress=None, should_stop=None, sleep=time.sleep):
+def fake_job_batch(cfg, call, count, progress=None, should_stop=None, sleep=time.sleep, speed_mode=lg.DEFAULT_SPEED_MODE):
     outcome = {
         "ok": True, "running": False, "requested": count, "completed": 1, "wins": 1,
         "results": [{"index": 1, "status": "win", "name": "模拟奖品", "picture": "", "prize_type": 3, "points": 100}],
         "remaining": 0, "activity_name": "模拟活动", "stopped": False,
+        "speed_mode": speed_mode,
         "error": None, "error_kind": None,
     }
-    job_calls.append(count)
+    job_calls.append((count, speed_mode))
     finished.set()
     return outcome
 
 us.cfg_or_none = lambda: {"token": "test-only"}
 us.lottery_engine.run_batch = fake_job_batch
 grant = us.lottery_job_snapshot(include_grant=True)
+bad_speed = us.do_lottery_start(1, grant["grant_operation_id"], grant["start_token"], speed_mode="invalid")
+check("非法速度模式被拒绝且不消耗凭证", (not bad_speed["ok"]) and "速度模式" in bad_speed["msg"])
 started = us.do_lottery_start(1, grant["grant_operation_id"], grant["start_token"])
 duplicate = us.do_lottery_start(1, grant["grant_operation_id"], grant["start_token"])
-check("后台任务成功启动", started["ok"])
+check("后台任务成功启动", started["ok"] and started["job"]["speed_mode"] == "human")
 check("重复启动请求保持幂等", duplicate.get("duplicate") and len(job_calls) == 1)
 check("后台模拟任务已执行", finished.wait(2))
 deadline = time.time() + 2
@@ -169,10 +213,21 @@ while us.lottery_job_snapshot()["running"] and time.time() < deadline:
     time.sleep(0.01)
 job = us.lottery_job_snapshot()
 check("后台完成状态不被误标为异常", not job["running"] and job["error"] is None and job["finished_at"] > 0)
-check("后台结果与进度一致", job["completed"] == 1 and job["wins"] == 1)
+check("后台结果与进度一致", job["completed"] == 1 and job["wins"] == 1 and job["speed_mode"] == "human")
 check("终态保留操作 ID", job["operation_id"] == grant["grant_operation_id"])
 rejected = us.do_lottery_start(1, "different-operation", "invalid-token")
 check("无效操作凭证不得启动", not rejected["ok"] and rejected.get("code") == "stale_grant" and len(job_calls) == 1)
+
+finished.clear()
+grant2 = us.lottery_job_snapshot(include_grant=True)
+started_fast = us.do_lottery_start(2, grant2["grant_operation_id"], grant2["start_token"], speed_mode="fast")
+check("极速模式启动透传至后台任务", started_fast["ok"] and started_fast["job"]["speed_mode"] == "fast" and "极速模式" in started_fast["msg"])
+check("极速模式模拟任务已执行", finished.wait(2))
+deadline = time.time() + 2
+while us.lottery_job_snapshot()["running"] and time.time() < deadline:
+    time.sleep(0.01)
+job2 = us.lottery_job_snapshot()
+check("极速模式任务快照保留 speed_mode", job2["speed_mode"] == "fast" and job_calls[-1] == (2, "fast"))
 
 valid_headers = {
     "Host": "127.0.0.1:8765", "Origin": "http://127.0.0.1:8765",

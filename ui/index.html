@@ -727,6 +727,16 @@
   }
   .lottery-count-label input:focus{border-color:var(--lottery-accent); box-shadow:0 0 0 3px rgba(192,132,252,.15)}
   .lottery-count-label input:disabled{opacity:.55}
+  .lottery-fast-toggle{
+    display:inline-flex; align-items:center; gap:6px; height:35px; padding:0 10px;
+    border:1px solid var(--line-strong); border-radius:8px; background:var(--field);
+    color:var(--muted); font-size:12px; cursor:pointer; user-select:none;
+    transition:border-color .16s var(--ease), background .16s var(--ease), color .16s var(--ease);
+  }
+  .lottery-fast-toggle input{margin:0; accent-color:var(--warn); cursor:pointer}
+  .lottery-fast-toggle.active{border-color:var(--warn-line); background:var(--warn-soft); color:var(--warn-fg)}
+  .lottery-fast-toggle.disabled{opacity:.55; cursor:not-allowed}
+  .lottery-fast-toggle.disabled input{cursor:not-allowed}
   .lottery-help{margin:8px 2px 13px; color:var(--dim); font-size:11.5px; line-height:1.6}
   .lottery-progress{
     margin-bottom:13px; padding:10px 12px; border-radius:var(--r-sm);
@@ -1672,12 +1682,16 @@
         <label class="lottery-count-label">本次次数
           <input type="number" id="lotteryCount" value="1" min="1" max="100" step="1" inputmode="numeric" aria-label="本次抽取次数">
         </label>
+        <label class="lottery-fast-toggle" id="lotteryFastToggle" title="开启后跳过等待前端开奖动画时长，按约 0.8 秒/次快速抽取（风控风险更高）">
+          <input type="checkbox" id="lotteryFastMode">
+          <span>去除动画时长（更快）</span>
+        </label>
         <button type="button" class="ghost" id="lotteryAll">本次全部</button>
         <button type="button" class="primary" id="lotteryStart">开始批量抽取</button>
         <button type="button" class="ghost" id="lotteryStop" hidden>停止后续抽取</button>
       </div>
     </div>
-    <div class="lottery-help">仅在确认后执行，单次最多 100 次；不会随签到或重启自动消耗。异常即停且不自动重试，停止操作在当前次结束后生效。</div>
+    <div class="lottery-help">默认采用拟人节奏（每次间隔 5–9 秒随机，覆盖前端开奖动画耗时）；勾选「去除动画时长（更快）」将以约 0.8 秒/次抽取但风控风险更高。单次最多 100 次，不会随签到或重启自动消耗；异常即停且不自动重试，停止操作可随时生效。</div>
     <div class="lottery-progress" id="lotteryProgress" hidden aria-live="polite">
       <div class="lottery-progress-head">
         <span id="lotteryJobText">准备中…</span>
@@ -1982,12 +1996,30 @@ function fmtPrizeTime(ts){
   const d = new Date(value * 1000), p = x => String(x).padStart(2, '0');
   return `${d.getFullYear()}-${p(d.getMonth()+1)}-${p(d.getDate())} ${p(d.getHours())}:${p(d.getMinutes())}`;
 }
+function fmtLotteryEta(count, fast){
+  const intervals = Math.max(0, count - 1);
+  if(!intervals) return '单次即时完成';
+  if(fast) return `约 ${Math.max(1, Math.round(intervals * 0.8))}–${Math.max(1, intervals)} 秒`;
+  const minSec = intervals * 5;
+  const maxSec = intervals * 9;
+  if(maxSec < 90) return `约 ${minSec}–${maxSec} 秒`;
+  return `约 ${(minSec / 60).toFixed(1)}–${(maxSec / 60).toFixed(1)} 分钟`;
+}
+function syncLotteryFastToggle(){
+  const input = $('lotteryFastMode');
+  const wrap = $('lotteryFastToggle');
+  if(!input || !wrap) return;
+  wrap.classList.toggle('active', !!input.checked);
+  wrap.classList.toggle('disabled', !!input.disabled);
+}
 function updateLotteryControls(){
   const running = !!lotteryJob.running;
   const pending = lotteryStarting || !!lotteryPendingGrant;
   const hasGrant = !!(lotteryPendingGrant || lotteryGrant);
   const times = Number(lotteryData.times);
   $('lotteryCount').disabled = running || pending;
+  $('lotteryFastMode').disabled = running || pending;
+  syncLotteryFastToggle();
   $('lotteryAll').disabled = running || pending || !(times > 0);
   $('lotteryStart').disabled = running || pending || !hasGrant || !lotteryData.active || !(times > 0);
   $('lotteryStop').hidden = !running;
@@ -2076,8 +2108,9 @@ function renderLotteryJob(job){
   $('lotteryProgress').hidden = requested <= 0;
   $('lotteryJobNums').textContent = `${completed} / ${requested}`;
   $('lotteryProgressBar').style.width = requested ? `${Math.min(100, completed / requested * 100)}%` : '0%';
+  const modeLabel = lotteryJob.speed_mode === 'fast' ? '极速模式' : '拟人节奏';
   let text = '准备中…';
-  if(lotteryJob.running) text = lotteryJob.cancel_requested ? '等待当前次结束后停止…' : `正在连续抽取 · 已中奖 ${Number(lotteryJob.wins) || 0} 次`;
+  if(lotteryJob.running) text = lotteryJob.cancel_requested ? '正在停止后续抽取…' : `正在连续抽取（${modeLabel}） · 已中奖 ${Number(lotteryJob.wins) || 0} 次`;
   else if(lotteryJob.error) text = `已停止：${lotteryJob.error}`;
   else if(lotteryJob.stopped) text = `已停止 · 完成 ${completed} 次，中奖 ${Number(lotteryJob.wins) || 0} 次`;
   else if(requested) text = `本次完成 · 抽取 ${completed} 次，中奖 ${Number(lotteryJob.wins) || 0} 次`;
@@ -2129,11 +2162,29 @@ async function handleLotteryStart(){
     syncLotteryJob();
     return;
   }
-  const ok = await confirmModal({
-    title: `确认批量抽取 ${count} 次`,
-    subtitle: `${lotteryData.name || '签到福利抽奖'} · 将连续消耗 ${count} 次抽奖机会`,
-    items: ['每次结果由官网实时返回，抽取后不可撤销', '网络异常会立即停止且不会自动重试', '执行中可停止后续次数，当前次无法撤回'],
-    confirmText: '开始连续抽取',
+  const fastMode = !!$('lotteryFastMode').checked;
+  const speedMode = fastMode ? 'fast' : 'human';
+  const etaText = fmtLotteryEta(count, fastMode);
+  const ok = await confirmModal(fastMode ? {
+    title: `风控风险提示 · 极速抽取 ${count} 次`,
+    subtitle: `${lotteryData.name || '签到福利抽奖'} · 已开启「去除动画时长（更快）」约 0.8 秒/次（预计耗时 ${etaText}）`,
+    items: [
+      '高风控风险：跳过官网开奖动画耗时、以接近 1 次/秒的固定频率连抽极易被识别为脚本直调接口',
+      '潜在后果：可能触发限流报错、中奖率降权、实物/高价值奖品审核异常，极端情况下可能影响账号安全',
+      '安全建议：高价值主号或单批抽取较多时，建议取消勾选并使用默认「拟人节奏」（5–9 秒随机间隔）',
+      '每次结果由官网实时返回且不可撤销；异常即停不自动重试，执行中可随时停止后续次数'
+    ],
+    confirmText: '我已知晓风险，极速抽取',
+    tone: 'danger'
+  } : {
+    title: `确认批量抽取 ${count} 次（拟人节奏）`,
+    subtitle: `${lotteryData.name || '签到福利抽奖'} · 将消耗 ${count} 次抽奖机会（预计耗时 ${etaText}）`,
+    items: [
+      '拟人节奏：每次抽取间隔 5–9 秒随机等待，覆盖官网前端开奖动画耗时以降低高频特征',
+      '风险提示：任何自动化接口调用仍存在平台风控可能，建议控制单批次数，重要主号亦可直接前往官网手动点击',
+      '每次结果由官网实时返回，抽取后不可撤销；网络异常会立即停止且不自动重试，等待期间也可随时停止后续次数'
+    ],
+    confirmText: '开始拟人抽取',
     tone: 'warn'
   });
   if(!ok) return;
@@ -2143,7 +2194,7 @@ async function handleLotteryStart(){
   updateLotteryControls();
   try{
     const r = await act('lottery_start',
-      {count, operation_id: grant.operation_id},
+      {count, speed_mode: speedMode, operation_id: grant.operation_id},
       {headers: {'X-Creality-Lottery-Token': grant.token}}
     );
     lotteryPendingGrant = null;
@@ -2823,6 +2874,8 @@ $('btnClearQ').onclick = () => {
 
 $('lotteryStart').onclick = handleLotteryStart;
 $('lotteryStop').onclick = handleLotteryStop;
+$('lotteryFastMode').onchange = syncLotteryFastToggle;
+syncLotteryFastToggle();
 $('lotteryAll').onclick = () => {
   const available = Math.min(100, Number(lotteryData.times) || 0);
   if(available > 0) $('lotteryCount').value = available;

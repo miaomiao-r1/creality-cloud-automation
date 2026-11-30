@@ -507,6 +507,7 @@ def _new_lottery_job():
     return {
         "running": False, "requested": 0, "completed": 0, "wins": 0,
         "results": [], "remaining": None, "activity_name": "",
+        "speed_mode": lottery_engine.DEFAULT_SPEED_MODE,
         "error": None, "error_kind": None, "stopped": False,
         "cancel_requested": False, "started_at": 0, "finished_at": 0,
         "operation_id": None,
@@ -556,10 +557,11 @@ def _lottery_job_update(**fields):
         _lottery_job.update(fields)
 
 
-def do_lottery_start(value, operation_id=None, token=None):
+def do_lottery_start(value, operation_id=None, token=None, speed_mode=None):
     global _lottery_job, _lottery_grant, _lottery_used_grants
     try:
         count = lottery_engine.validate_count(value)
+        mode = lottery_engine.validate_speed_mode(speed_mode)
     except lottery_engine.LotteryError as exc:
         return {"ok": False, "msg": str(exc)}
     cfg = cfg_or_none()
@@ -592,7 +594,7 @@ def do_lottery_start(value, operation_id=None, token=None):
         _lottery_job = _new_lottery_job()
         _lottery_job.update({
             "running": True, "requested": count, "started_at": time.time(),
-            "operation_id": operation_id,
+            "operation_id": operation_id, "speed_mode": mode,
         })
 
     def should_stop():
@@ -604,6 +606,7 @@ def do_lottery_start(value, operation_id=None, token=None):
                 cfg, quiet_call, count,
                 progress=lambda state: _lottery_job_update(**state),
                 should_stop=should_stop,
+                speed_mode=mode,
             )
             _lottery_job_update(**dict(result, finished_at=time.time()))
         except lottery_engine.LotteryError as exc:
@@ -621,7 +624,8 @@ def do_lottery_start(value, operation_id=None, token=None):
             _cache.pop("account", None)
 
     threading.Thread(target=worker, daemon=True).start()
-    return {"ok": True, "msg": "已启动 %d 次批量抽取，可随时停止后续次数" % count, "job": lottery_job_snapshot()}
+    mode_label = "极速模式" if mode == lottery_engine.SPEED_MODE_FAST else "拟人节奏"
+    return {"ok": True, "msg": "已启动 %d 次批量抽取（%s），可随时停止后续次数" % (count, mode_label), "job": lottery_job_snapshot()}
 
 
 def do_lottery_stop():
@@ -1296,6 +1300,7 @@ class Handler(BaseHTTPRequestHandler):
                 return self._json(do_lottery_start(
                     payload.get("count"), payload.get("operation_id"),
                     self.headers.get("X-Creality-Lottery-Token"),
+                    speed_mode=payload.get("speed_mode"),
                 ))
             if action == "lottery_stop":
                 return self._json(do_lottery_stop())
