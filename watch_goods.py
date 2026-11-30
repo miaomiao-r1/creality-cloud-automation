@@ -219,10 +219,13 @@ def notify_popup(title, body):
         env = dict(os.environ)
         env["NOTIFY_TITLE"] = str(title)
         env["NOTIFY_BODY"] = str(body)
+        # pythonw 下启动 powershell.exe 必须显式指定 CREATE_NO_WINDOW，避免闪出或滞留黑色终端窗口
         r = subprocess.Popen(
             ["powershell.exe", "-NoProfile", "-NonInteractive", "-WindowStyle", "Hidden",
              "-ExecutionPolicy", "Bypass", "-Command", POPUP_PS],
-            env=env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+            env=env, stdin=subprocess.DEVNULL,
+            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
         )
         return r
     except Exception as e:
@@ -255,7 +258,7 @@ def notify(title, body, url=""):
         r = subprocess.run(
             ["powershell.exe", "-NoProfile", "-NonInteractive",
              "-ExecutionPolicy", "Bypass", "-Command", TOAST_PS],
-            env=env, capture_output=True, timeout=30,
+            env=env, stdin=subprocess.DEVNULL, capture_output=True, timeout=30,
             creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
         )
         if r.returncode == 0:
@@ -270,8 +273,11 @@ def notify(title, body, url=""):
             except Exception:
                 pass
     try:
-        subprocess.run(["msg", "*", "/TIME:120", "%s - %s" % (title, body)],
-                       capture_output=True, timeout=15)
+        subprocess.run(
+            ["msg", "*", "/TIME:120", "%s - %s" % (title, body)],
+            stdin=subprocess.DEVNULL, capture_output=True, timeout=15,
+            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+        )
         return True
     except Exception as e:
         log("msg 也失败：%s" % e)
