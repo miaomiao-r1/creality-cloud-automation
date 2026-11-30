@@ -71,6 +71,8 @@ BUY_API = "/api/cxy/v2/goods/buy"
 ADDR_API = "/api/cxy/v2/user/userAddressList"
 INFO_API = "/api/cxy/v3/user/getInfo"
 MAX_GOODS_PAGES = 20
+ADDR_DEFAULT_VALUE = 1  # 官网 isDefault 枚举：1=默认，2=非默认
+_MUNICIPALITIES = ("北京市", "天津市", "上海市", "重庆市")
 
 try:
     sys.stdout.reconfigure(encoding="utf-8", errors="replace")
@@ -370,6 +372,80 @@ def get_balance(cfg):
     return res.get("kwbeans")
 
 
+def fetch_addresses(cfg, caller=None):
+    """拉取账号收货地址列表，返回 (items, err)。err 取值 None / "token" / "network"。"""
+    fn = caller or call_api
+    r = fn(cfg, ADDR_API, {"page": 1, "pageSize": 30})
+    if not isinstance(r, dict):
+        return [], "network"
+    if r.get("code") == CODE_INVALID_TOKEN:
+        return [], "token"
+    if r.get("code") != 0:
+        return [], "network"
+    lst = (r.get("result") or {}).get("list") or []
+    return [a for a in lst if isinstance(a, dict)], None
+
+
+def select_buy_address(addresses, address_id=""):
+    """从地址列表中解析下单地址，返回 (selected, meta)。"""
+    items = [a for a in (addresses or []) if isinstance(a, dict)]
+    want = str(address_id or "").strip()
+    if not items:
+        return None, {"mode": "none", "configured_id": want, "fallback": bool(want)}
+    if want:
+        for a in items:
+            if str(a.get("id") or "") == want:
+                return a, {"mode": "configured", "configured_id": want, "fallback": False}
+    for a in items:
+        if a.get("isDefault") == ADDR_DEFAULT_VALUE:
+            return a, {
+                "mode": "fallback_default" if want else "default",
+                "configured_id": want,
+                "fallback": bool(want),
+            }
+    return items[0], {
+        "mode": "fallback_first" if want else "first",
+        "configured_id": want,
+        "fallback": bool(want),
+    }
+
+
+def format_address_phone(addr):
+    """格式化收件人手机号，非 +86 区号时前置国际区号。"""
+    if not isinstance(addr, dict):
+        return ""
+    phone = str(addr.get("phoneNumber") or addr.get("phone") or "").strip()
+    code = str(addr.get("phoneAreaCode") or "").strip()
+    code_digits = code.lstrip("+")
+    if code_digits and code_digits != "86" and phone:
+        return "+%s %s" % (code_digits, phone)
+    return phone
+
+
+def format_address_text(addr):
+    """拼接地区与详细地址，兼容直辖市去重与中国大陆前缀省略。"""
+    if not isinstance(addr, dict):
+        return ""
+    country = str(addr.get("country") or "").strip()
+    province = str(addr.get("province") or "").strip()
+    city = str(addr.get("city") or "").strip()
+    area = str(addr.get("area") or addr.get("district") or "").strip()
+    detail = str(addr.get("detail") or addr.get("address") or "").strip()
+
+    parts = []
+    if country and not (country in ("中国", "中国大陆") and province):
+        parts.append(country)
+    if province:
+        parts.append(province)
+    if city and city not in _MUNICIPALITIES and city != province:
+        parts.append(city)
+    if area:
+        parts.append(area)
+    if detail:
+        parts.append(detail)
+    return " ".join(parts)
+
+
 def resolve_buy_address(cfg, wcfg):
     """取下单用的完整收货地址对象。
 
@@ -378,19 +454,12 @@ def resolve_buy_address(cfg, wcfg):
     只传地址 id 会被服务端判定 Invalid Parameter（code=1）。
     优先使用 goods_watch.json 配置的 address_id 匹配，否则用默认地址。
     """
-    res = (call_api(cfg, ADDR_API, {}).get("result") or {}).get("list") or []
-    if not res:
-        return None
-    want = str(wcfg.get("address_id") or "").strip()
-    if want:
-        for a in res:
-            if str(a.get("id")) == want:
-                return a
-        log("配置的 address_id=%s 未在地址列表中找到，改用默认地址" % want)
-    for a in res:
-        if a.get("isDefault") == 2:
-            return a
-    return res[0]
+    items, _ = fetch_addresses(cfg, caller=call_api)
+    want = wcfg.get("address_id") if isinstance(wcfg, dict) else ""
+    selected, meta = select_buy_address(items, want)
+    if meta["fallback"] and selected is not None:
+        log("配置的 address_id=%s 未在地址列表中找到，改用默认地址" % meta["configured_id"])
+    return selected
 
 
 def try_buy(cfg, g, address):
