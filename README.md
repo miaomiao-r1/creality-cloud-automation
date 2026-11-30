@@ -47,7 +47,8 @@
    ```
 3. 浏览器将自动打开 `http://127.0.0.1:8765`（传入 `--no-open` 可仅启动后台服务不自动弹窗）：
    - 首次使用时界面自动弹出 **创想云登录引导页**，点击 **「打开创想云登录窗口」** 完成官网登录；
-   - 登录校验成功后，控制台将自动保存本地 `config.json` 并**自动进入主 UI 界面**。
+   - 登录校验成功后，控制台将自动保存本地 `config.json` 并**自动进入主 UI 界面**；
+   - 在 Windows 下首次登录完成时，若本机尚未存在同名任务，控制台会自动创建当前用户级后台计划任务（`CrealityDailySignin` 每日 `08:30` 自动签到、`CrealityGoodsWatch` 每 5 分钟静默监控库存），并在主界面顶部明确告知工作目录与执行策略，支持随时**一键清除**或**重新创建/切换目录**。
    - 若本机无 Edge / Chrome 或需要远程无头使用，可展开引导页下方的 **「手动粘贴凭证」**，或提前参考 [`config.example.json`](config.example.json) 填写。
 
 ### 方式二：命令行独立运行各模块
@@ -92,9 +93,9 @@
 
 ### 方式二：Windows 计划任务长期后台静默部署
 
-若希望开机/每日自动静默签到并持续监控库存，可注册以下两个 Windows 计划任务（任务名与 [`ui_server.py`](ui_server.py) 面板联动一致，注册后可在 UI 内直接查看运行状态并修改每日签到时间）。
-
-在项目根目录下以**普通用户或管理员 PowerShell** 执行（请将 `$RepoDir` 替换为实际目录，若使用虚拟环境可将 `pythonw.exe` 指向 `venv\Scripts\pythonw.exe`）：
+- **自动方式（推荐）**：在 Windows 下通过 Web 控制台完成首次登录时，若系统中尚不存在 `CrealityDailySignin` / `CrealityGoodsWatch`，程序会自动为当前项目目录注册这两个当前用户级后台任务并在页面顶部横幅明确告知；若检测到系统已存在指向其他目录的同名任务，则**不会静默覆盖**，而是提示由您选择切换到当前目录、保持原样或一键清除。
+- **Web 管理**：主控制台「Windows 后台计划任务」控制条支持查看就绪状态、**一键创建 / 补齐 / 切换目录**以及**一键清除计划任务**（退出登录时也可勾选一并清除）；每日签到触发时间可在「每日签到引擎」卡片直接修改。
+- **手动 / 脚本注册备用命令**：若需要无界面手动注册，可在项目根目录下以**普通用户 PowerShell** 执行（请将 `$RepoDir` 替换为实际目录，若使用虚拟环境可将 `pythonw.exe` 指向 `venv\Scripts\pythonw.exe`）：
 
 ```powershell
 $RepoDir = (Get-Location).Path
@@ -143,14 +144,15 @@ Register-ScheduledTask -TaskName "CrealityGoodsWatch" -Action $WatchAction -Trig
 
 请严格按以下顺序执行：
 1. 检查当前环境的 Python 版本（需要 Python 3.8+）以及本机是否安装 Microsoft Edge 或 Chrome；本项目纯标准库实现，不要创建多余第三方依赖安装命令。
-2. 运行全部 5 个本地桩回归测试确认代码健康：
+2. 运行全部 6 个本地桩回归测试确认代码健康：
    - python -B tests/test_backoff_jitter.py
    - python -B tests/test_buy_address.py
    - python -B tests/test_lottery_batch.py
    - python -B tests/test_target_autobuy.py
    - python -B tests/test_auth_flow.py
+   - python -B tests/test_scheduled_tasks.py
 3. 确保 goods_watch.json 如缺失则通过 watch_goods.ensure_watch_cfg() 初始化为安全默认值（必须保持 auto_buy=false，绝不能擅自开启任何商品的自动购买）。
-4. 询问我是否需要注册 Windows 计划任务（CrealityDailySignin 每日 08:30 签到、CrealityGoodsWatch 每 5 分钟触发 --once）；若我同意，请使用 pythonw.exe 在当前项目目录注册这两个任务，不修改仓库内已有敏感配置。
+4. 询问我是否需要注册 Windows 计划任务（CrealityDailySignin 每日 08:30 签到、CrealityGoodsWatch 每 5 分钟触发 --once）；若未提前注册，后续在 Windows Web 控制台首次登录成功后也会自动创建并提示，且支持页面一键清除。
 5. 保持 Web 控制台仅绑定 127.0.0.1:8765（禁止暴露到 0.0.0.0 或公网），不要提交或打印 config.json 中的任何 model_token。
 6. 最后运行 start_ui.bat（或 python ui_server.py）打开 http://127.0.0.1:8765，指导我在首次引导页面点击“打开创想云登录窗口”完成 crealitycloud.cn 登录并自动跳转到主界面。
 ```
@@ -159,7 +161,7 @@ Register-ScheduledTask -TaskName "CrealityGoodsWatch" -Action $WatchAction -Trig
 
 ```text
 请帮我在当前 Linux/macOS 环境部署 Creality Cloud Automation：
-1. 检查 python3 >= 3.8 并运行全部 5 个回归测试（python3 -B tests/*.py）。
+1. 检查 python3 >= 3.8 并运行全部 6 个回归测试（python3 -B tests/*.py）。
 2. 初始化 goods_watch.json（保持 auto_buy=false），不要暴露 127.0.0.1:8765 以外的监听地址。
 3. 帮我生成并核对 crontab 条目：每天 08:30 运行 creality_checkin.py，每 5 分钟运行 watch_goods.py --once。
 4. 启动 python3 ui_server.py --no-open，并提示我在需要配置凭证时访问本地面板通过“手动粘贴凭证”验证登录。
@@ -201,6 +203,7 @@ python -B tests/test_buy_address.py
 python -B tests/test_lottery_batch.py
 python -B tests/test_target_autobuy.py
 python -B tests/test_auth_flow.py
+python -B tests/test_scheduled_tasks.py
 ```
 
 ---
@@ -209,7 +212,7 @@ python -B tests/test_auth_flow.py
 
 1. **本机监听与凭证隔离**：`ui_server.py` 仅绑定 `127.0.0.1:8765`，不对外网或局域网暴露；所有后端接口均不向前端返回 `model_token`；批量抽奖与账户认证相关 `POST` 接口均校验 `Host`、`Origin`、`Sec-Fetch-Site`、`Content-Type`（抽奖启动额外校验一次性操作令牌）。
 2. **独立浏览器登录沙盒**：点击「打开创想云登录窗口」时，使用临时隔离的 `--user-data-dir` 启动独立 Edge / Chrome 窗口，**不会读取或修改您日常浏览器的其他站点数据**；仅提取 `crealitycloud.cn` 域名下的 `model_token` 与 `model_user_id`，完成后立即关闭调试窗口并清理临时目录。
-3. **关于 PowerShell 调用**：`watch_goods.py` 与 `ui_server.py` 在 Windows 下仅使用预置脚本调用 `powershell.exe -ExecutionPolicy Bypass`，用于弹出系统 Toast / 置顶浮窗通知以及在用户主动操作时读写本机计划任务（`CrealityDailySignin` / `CrealityGoodsWatch`）。
+3. **关于 PowerShell 调用与 Windows 计划任务**：`watch_goods.py` 与 `ui_server.py` 在 Windows 下仅使用预置脚本调用 `powershell.exe -ExecutionPolicy Bypass`，用于弹出系统 Toast / 置顶浮窗通知，以及在首次登录自动初始化或用户主动点击创建/修改/一键清除时管理当前用户级计划任务（`CrealityDailySignin` / `CrealityGoodsWatch`）；若本机已存在指向其他目录的同名任务，绝不会静默覆盖。
 4. **关于 `start_ui.bat` 端口清理**：启动前仅检查并清理占用本机 `8765` 端口且进程名包含 `python` 的残留进程，避免误杀其他服务。
 
 ---
