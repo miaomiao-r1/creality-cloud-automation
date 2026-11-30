@@ -1726,12 +1726,15 @@
     </div>
     <div class="lottery-tabs" id="lotteryTabs" role="tablist" aria-label="抽奖信息">
       <button type="button" class="lottery-tab active" data-tab="pool" role="tab" aria-selected="true">奖池 <span class="count" id="lotteryPoolCount">0</span></button>
-      <button type="button" class="lottery-tab" data-tab="history" role="tab" aria-selected="false">我的奖品 <span class="count" id="lotteryHistoryCount">0</span></button>
       <button type="button" class="lottery-tab" data-tab="results" role="tab" aria-selected="false">本次结果 <span class="count" id="lotteryResultCount">0</span></button>
+      <button type="button" class="lottery-tab" data-tab="history" role="tab" aria-selected="false">历史获得奖品 <span class="count" id="lotteryHistoryCount">0</span></button>
       <a class="lottery-official" id="lotteryOfficial" href="https://share.crealitycloud.cn/" target="_blank" rel="noopener noreferrer">官网领奖 / 兑换码详情 ↗</a>
     </div>
     <div id="lotteryPoolPanel" role="tabpanel">
       <div class="prize-grid" id="lotteryPool"><div class="lottery-empty">正在加载奖池…</div></div>
+    </div>
+    <div id="lotteryResultsPanel" role="tabpanel" hidden>
+      <div class="lottery-results" id="lotteryResults"><div class="lottery-empty">尚未执行批量抽取</div></div>
     </div>
     <div id="lotteryHistoryPanel" role="tabpanel" hidden>
       <div class="table-wrap">
@@ -1745,9 +1748,6 @@
         <span id="lotteryPageText">1 / 1 页</span>
         <button type="button" class="ghost" id="lotteryNext">下一页</button>
       </div>
-    </div>
-    <div id="lotteryResultsPanel" role="tabpanel" hidden>
-      <div class="lottery-results" id="lotteryResults"><div class="lottery-empty">尚未执行批量抽取</div></div>
     </div>
   </section>
 
@@ -2103,15 +2103,15 @@ function renderLotteryResults(){
     </div>`).join('') : '<div class="lottery-empty">尚未执行批量抽取</div>';
 }
 function selectLotteryTab(tab){
-  lotteryTab = ['pool','history','results'].includes(tab) ? tab : 'pool';
+  lotteryTab = ['pool','results','history'].includes(tab) ? tab : 'pool';
   document.querySelectorAll('#lotteryTabs [data-tab]').forEach(btn => {
     const active = btn.dataset.tab === lotteryTab;
     btn.classList.toggle('active', active);
     btn.setAttribute('aria-selected', active ? 'true' : 'false');
   });
   $('lotteryPoolPanel').hidden = lotteryTab !== 'pool';
-  $('lotteryHistoryPanel').hidden = lotteryTab !== 'history';
   $('lotteryResultsPanel').hidden = lotteryTab !== 'results';
+  $('lotteryHistoryPanel').hidden = lotteryTab !== 'history';
 }
 function renderLottery(lot){
   lotteryData = lot && typeof lot === 'object' ? lot : {};
