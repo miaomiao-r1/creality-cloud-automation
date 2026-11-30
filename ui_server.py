@@ -15,6 +15,7 @@ import json
 import os
 import re
 import secrets
+import shutil
 import subprocess
 import sys
 import threading
@@ -38,10 +39,14 @@ WATCH_CFG_PATH = os.path.join(BASE_DIR, "goods_watch.json")
 
 TASK_SIGN = "CrealityDailySignin"
 TASK_WATCH = "CrealityGoodsWatch"
+DEFAULT_SIGN_TIME = "08:30"
+DEFAULT_WATCH_INTERVAL_MIN = 5
 
 _lock = threading.Lock()
 _cache = {}          # key -> (ts, value)
 CACHE_TTL = 300   # 面板数据缓存 TTL：降低对服务端的请求频率（页面"刷新"按钮会强制清缓存）
+_task_notice = None
+_task_notice_lock = threading.Lock()
 
 STATUS_TEXT = {1: "有货", 2: "补货中", 0: "已下架"}
 STATUS_KIND = {1: "ok", 2: "warn", 0: "off"}
@@ -172,17 +177,41 @@ def last_log_time(path):
     return None
 
 
-def ps_json(script, timeout=20):
+def _get_task_notice():
+    with _task_notice_lock:
+        return dict(_task_notice) if isinstance(_task_notice, dict) else None
+
+
+def _set_task_notice(notice):
+    global _task_notice
+    with _task_notice_lock:
+        _task_notice = dict(notice) if isinstance(notice, dict) else None
+
+
+def _as_str_list(val):
+    if isinstance(val, list):
+        return [str(x) for x in val if x]
+    if isinstance(val, str) and val:
+        return [val]
+    return []
+
+
+def ps_json(script, timeout=20, env_extra=None):
     """执行 PowerShell 片段并解析其 JSON 输出"""
     utf8_prefix = (
         "[Console]::OutputEncoding=[System.Text.UTF8Encoding]::new($false);"
         "$OutputEncoding=[System.Text.UTF8Encoding]::new($false);"
     )
+    env = None
+    if env_extra:
+        env = dict(os.environ)
+        for k, v in env_extra.items():
+            env[str(k)] = str(v)
     try:
         r = subprocess.run(
             ["powershell.exe", "-NoProfile", "-NonInteractive",
              "-ExecutionPolicy", "Bypass", "-Command", utf8_prefix + script],
-            capture_output=True, timeout=timeout,
+            capture_output=True, timeout=timeout, env=env,
             # 关键：pythonw 下启动控制台程序会闪终端窗口，必须显式禁止
             creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
         )
@@ -194,29 +223,82 @@ def ps_json(script, timeout=20):
         return None
 
 
-def task_info(name):
+def resolve_pythonw(base_dir=None):
+    """定位用于后台静默运行计划任务的 pythonw.exe。"""
+    root = os.path.abspath(base_dir or BASE_DIR)
+    candidates = [
+        os.path.join(root, "venv", "Scripts", "pythonw.exe"),
+        os.path.join(root, ".venv", "Scripts", "pythonw.exe"),
+        os.path.join(os.path.dirname(os.path.abspath(sys.executable)), "pythonw.exe"),
+        shutil.which("pythonw.exe") or "",
+    ]
+    for cand in candidates:
+        if cand and os.path.isfile(cand):
+            return cand
+    return sys.executable
+
+
+def _task_targets_current_dir(task_dict, script_name, base_dir=None):
+    """判断已存在的计划任务是否指向当前工作目录中的目标脚本。"""
+    if not isinstance(task_dict, dict) or not task_dict.get("exists") or not script_name:
+        return False
+    root = os.path.abspath(base_dir or BASE_DIR)
+    expected_script = os.path.normcase(os.path.normpath(os.path.join(root, script_name)))
+    expected_root = os.path.normcase(os.path.normpath(root))
+
+    args_raw = str(task_dict.get("arguments") or "")
+    args_norm = os.path.normcase(args_raw.replace("/", "\\"))
+    if expected_script in args_norm:
+        return True
+
+    wd_raw = str(task_dict.get("workDir") or "").strip().strip('"')
+    if wd_raw:
+        wd_norm = os.path.normcase(os.path.normpath(wd_raw.replace("/", "\\")))
+        if wd_norm == expected_root and script_name.lower() in args_raw.lower():
+            return True
+    return False
+
+
+def task_info(name, script_name=None):
+    if sys.platform != "win32":
+        return {
+            "exists": False, "state": "仅限 Windows", "next": "", "last": "",
+            "result": None, "trigger": "", "execute": "", "arguments": "",
+            "workDir": "", "matches_current_dir": False,
+        }
     ps = (
         "$ErrorActionPreference='SilentlyContinue';"
         "$t=Get-ScheduledTask -TaskName '%s';"
-        "if(-not $t){ '{}' | Out; exit }"
+        "if(-not $t){ [pscustomobject]@{exists=$false;state='未创建';next='';last='';result=$null;trigger='';execute='';arguments='';workDir=''} | ConvertTo-Json -Compress; exit }"
         "$i=Get-ScheduledTaskInfo -TaskName '%s';"
         "$n=''; if($i.NextRunTime){$n=$i.NextRunTime.ToString('yyyy-MM-dd HH:mm:ss')}"
         "$l=''; if($i.LastRunTime){$l=$i.LastRunTime.ToString('yyyy-MM-dd HH:mm:ss')}"
         "$tr=''; $tg=$t.Triggers | Select-Object -First 1;"
         "if($tg -and $tg.StartBoundary){$tr=([datetime]$tg.StartBoundary).ToString('HH:mm')}"
-        "$o=[pscustomobject]@{state=$t.State.ToString();next=$n;last=$l;result=$i.LastTaskResult;trigger=$tr};"
+        "$ac=$t.Actions | Select-Object -First 1;"
+        "$ex=''; if($ac -and $ac.Execute){$ex=[string]$ac.Execute}"
+        "$ar=''; if($ac -and $ac.Arguments){$ar=[string]$ac.Arguments}"
+        "$wd=''; if($ac -and $ac.WorkingDirectory){$wd=[string]$ac.WorkingDirectory}"
+        "$o=[pscustomobject]@{exists=$true;state=$t.State.ToString();next=$n;last=$l;result=$i.LastTaskResult;trigger=$tr;execute=$ex;arguments=$ar;workDir=$wd};"
         "$o | ConvertTo-Json -Compress"
     ) % (name, name)
     data = ps_json(ps)
     if not isinstance(data, dict):
-        return {"state": "未知", "next": "", "last": "", "result": None, "trigger": ""}
+        return {
+            "exists": None, "state": "未知", "next": "", "last": "",
+            "result": None, "trigger": "", "execute": "", "arguments": "",
+            "workDir": "", "matches_current_dir": False,
+        }
+    exists = bool(data.get("exists"))
+    data["exists"] = exists
+    data["matches_current_dir"] = _task_targets_current_dir(data, script_name) if exists else False
     return data
 
 
 def get_tasks():
     return cached("tasks", 30, lambda: {
-        "sign": task_info(TASK_SIGN),
-        "watch": task_info(TASK_WATCH),
+        "sign": task_info(TASK_SIGN, "creality_checkin.py"),
+        "watch": task_info(TASK_WATCH, "watch_goods.py"),
     })
 
 
@@ -408,6 +490,13 @@ def build_overview():
             "inStockTotal": len(in_stock),
             "watched": len(watched_ids),
             "samples": [g for g in items if g["in_stock"]][:6],
+        },
+        "tasks": {
+            "supported": sys.platform == "win32",
+            "repo_dir": os.path.abspath(BASE_DIR),
+            "sign": tasks["sign"],
+            "watch": tasks["watch"],
+            "notice": _get_task_notice(),
         },
     }
 
@@ -704,9 +793,14 @@ def do_buy(gid):
 
 def do_set_schedule(hhmm):
     """修改签到任务的每日触发时间（写回 Windows 计划任务触发器）"""
+    if sys.platform != "win32":
+        return {"ok": False, "msg": "Windows 计划任务仅支持 Windows 系统"}
     hhmm = str(hhmm or "").strip()
     if not TIME_RE.match(hhmm):
         return {"ok": False, "msg": "时间格式应为 HH:MM（24 小时制，如 08:30）"}
+    cur = task_info(TASK_SIGN, "creality_checkin.py")
+    if cur.get("exists") is False:
+        return {"ok": False, "msg": "尚未创建 CrealityDailySignin 计划任务，请先点击「一键创建计划任务」"}
     ps = (
         "$ErrorActionPreference='Stop';"
         "try{"
@@ -727,6 +821,219 @@ def do_set_schedule(hhmm):
         return {"ok": True,
                 "msg": "签到时间已改为每天 %s（下次运行 %s）" % (hhmm, data.get("next") or "—")}
     return {"ok": False, "msg": "修改失败：%s" % str(data.get("msg"))[:160]}
+
+
+def _register_windows_tasks(sign_time=None, base_dir=None, overwrite=False):
+    """注册或更新本项目的 Windows 计划任务（当前用户级，不静默覆盖其他目录任务）。"""
+    if sys.platform != "win32":
+        return {
+            "ok": False, "supported": False, "created": [], "already_current": [],
+            "conflict_other_dir": [], "msg": "Windows 计划任务仅支持 Windows 系统",
+        }
+    explicit_time = str(sign_time or "").strip()
+    if explicit_time and not TIME_RE.match(explicit_time):
+        return {
+            "ok": False, "supported": True, "created": [], "already_current": [],
+            "conflict_other_dir": [], "msg": "时间格式应为 HH:MM（24 小时制，如 08:30）",
+        }
+
+    repo_dir = os.path.abspath(base_dir or BASE_DIR)
+    cur_sign = task_info(TASK_SIGN, "creality_checkin.py")
+    cur_watch = task_info(TASK_WATCH, "watch_goods.py")
+
+    effective_sign_time = explicit_time
+    if not effective_sign_time:
+        existing_trigger = str(cur_sign.get("trigger") or "").strip()
+        if overwrite and cur_sign.get("exists") and TIME_RE.match(existing_trigger):
+            effective_sign_time = existing_trigger
+        else:
+            effective_sign_time = DEFAULT_SIGN_TIME
+
+    to_create = []
+    already_current = []
+    conflict_other_dir = []
+    for key, name, info in (("sign", TASK_SIGN, cur_sign), ("watch", TASK_WATCH, cur_watch)):
+        if overwrite:
+            to_create.append(key)
+            continue
+        if info.get("exists") is None:
+            return {
+                "ok": False, "supported": True, "created": [], "already_current": [],
+                "conflict_other_dir": [], "repo_dir": repo_dir,
+                "msg": "无法查询 Windows 任务计划程序状态",
+            }
+        if info.get("exists"):
+            if info.get("matches_current_dir"):
+                already_current.append(name)
+            else:
+                conflict_other_dir.append({
+                    "name": name,
+                    "arguments": info.get("arguments") or "",
+                    "workDir": info.get("workDir") or "",
+                })
+        else:
+            to_create.append(key)
+
+    if not to_create:
+        return {
+            "ok": True, "supported": True, "created": [],
+            "already_current": already_current,
+            "conflict_other_dir": conflict_other_dir,
+            "sign_time": effective_sign_time, "repo_dir": repo_dir,
+            "msg": "未新建计划任务",
+        }
+
+    pyw = resolve_pythonw(repo_dir)
+    ps = (
+        "$ErrorActionPreference='Stop';"
+        "try{"
+        "  $pyw=$env:CC_PYW;"
+        "  $repo=$env:CC_REPO;"
+        "  $signTime=$env:CC_SIGN_TIME;"
+        "  $targets=$env:CC_TARGETS -split ',';"
+        "  $created=@();"
+        "  $set=New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -StartWhenAvailable;"
+        "  if($targets -contains 'sign'){"
+        "    $act=New-ScheduledTaskAction -Execute $pyw -Argument ('\"' + (Join-Path $repo 'creality_checkin.py') + '\"') -WorkingDirectory $repo;"
+        "    $trg=New-ScheduledTaskTrigger -Daily -At $signTime;"
+        "    Register-ScheduledTask -TaskName 'CrealityDailySignin' -Action $act -Trigger $trg -Settings $set -Description '创想云每日自动签到' -Force | Out-Null;"
+        "    $created+='CrealityDailySignin';"
+        "  }"
+        "  if($targets -contains 'watch'){"
+        "    $act=New-ScheduledTaskAction -Execute $pyw -Argument ('\"' + (Join-Path $repo 'watch_goods.py') + '\" --once') -WorkingDirectory $repo;"
+        "    $trg=New-ScheduledTaskTrigger -Once -At (Get-Date).AddMinutes(1) -RepetitionInterval (New-TimeSpan -Minutes 5);"
+        "    Register-ScheduledTask -TaskName 'CrealityGoodsWatch' -Action $act -Trigger $trg -Settings $set -Description '创想云商城库存监控' -Force | Out-Null;"
+        "    $created+='CrealityGoodsWatch';"
+        "  }"
+        "  [pscustomobject]@{ok=$true;created=$created} | ConvertTo-Json -Compress"
+        "}catch{"
+        "  [pscustomobject]@{ok=$false;msg=$_.Exception.Message} | ConvertTo-Json -Compress"
+        "}"
+    )
+    data = ps_json(ps, timeout=45, env_extra={
+        "CC_PYW": pyw,
+        "CC_REPO": repo_dir,
+        "CC_SIGN_TIME": effective_sign_time,
+        "CC_TARGETS": ",".join(to_create),
+    })
+    _cache.pop("tasks", None)
+    if not isinstance(data, dict):
+        return {
+            "ok": False, "supported": True, "created": [],
+            "already_current": already_current,
+            "conflict_other_dir": conflict_other_dir,
+            "repo_dir": repo_dir,
+            "msg": "无法调用 Windows 任务计划程序",
+        }
+    if not data.get("ok"):
+        return {
+            "ok": False, "supported": True, "created": [],
+            "already_current": already_current,
+            "conflict_other_dir": conflict_other_dir,
+            "repo_dir": repo_dir,
+            "msg": str(data.get("msg") or "注册失败")[:160],
+        }
+    created = _as_str_list(data.get("created"))
+    return {
+        "ok": True, "supported": True, "created": created,
+        "already_current": already_current,
+        "conflict_other_dir": conflict_other_dir,
+        "sign_time": effective_sign_time, "repo_dir": repo_dir,
+        "msg": "已创建计划任务：%s" % "、".join(created),
+    }
+
+
+def maybe_auto_setup_tasks():
+    """登录成功后自动检查并创建缺失的 Windows 计划任务，并记录界面告知信息。"""
+    if sys.platform != "win32":
+        return {"ok": True, "supported": False, "skipped": True}
+    repo_dir = os.path.abspath(BASE_DIR)
+    res = _register_windows_tasks(sign_time=None, base_dir=repo_dir, overwrite=False)
+    if not res.get("ok"):
+        _set_task_notice({
+            "kind": "error",
+            "repo_dir": repo_dir,
+            "msg": "首次登录自动创建 Windows 计划任务失败：%s（您可点击重试，或参考 README 手动创建）"
+            % (res.get("msg") or "未知错误"),
+        })
+    elif res.get("conflict_other_dir"):
+        names = "、".join(c["name"] for c in res["conflict_other_dir"])
+        _set_task_notice({
+            "kind": "conflict",
+            "conflicts": res["conflict_other_dir"],
+            "created": res.get("created") or [],
+            "repo_dir": repo_dir,
+            "msg": "检测到系统中已存在指向其他目录的计划任务（%s），为避免覆盖已有配置已跳过自动修改；您可选择切换到当前目录或保持原样。"
+            % names,
+        })
+    elif res.get("created"):
+        sign_time = res.get("sign_time") or DEFAULT_SIGN_TIME
+        _set_task_notice({
+            "kind": "auto_created",
+            "created": res["created"],
+            "sign_time": sign_time,
+            "repo_dir": repo_dir,
+            "msg": "已为您自动创建 Windows 后台计划任务（%s）：每日 %s 自动签到、每 %d 分钟静默检查库存。如不需要，可随时一键清除。"
+            % ("、".join(res["created"]), sign_time, DEFAULT_WATCH_INTERVAL_MIN),
+        })
+    else:
+        _set_task_notice(None)
+    return res
+
+
+def do_tasks_install(overwrite=True, sign_time=None):
+    """由用户在 Web 控制台手动触发创建或切换 Windows 计划任务。"""
+    res = _register_windows_tasks(sign_time=sign_time, overwrite=overwrite)
+    if res.get("ok"):
+        _set_task_notice(None)
+        names = res.get("created") or [TASK_SIGN, TASK_WATCH]
+        return {
+            "ok": True,
+            "created": res.get("created") or [],
+            "repo_dir": res.get("repo_dir"),
+            "msg": "已创建/更新 Windows 计划任务（%s）" % "、".join(names),
+        }
+    return {"ok": False, "msg": "创建计划任务失败：%s" % (res.get("msg") or "未知错误")}
+
+
+def do_tasks_remove():
+    """在 Web 控制台一键清除本项目的 Windows 计划任务。"""
+    if sys.platform != "win32":
+        return {"ok": False, "supported": False, "msg": "Windows 计划任务仅支持 Windows 系统"}
+    ps = (
+        "$ErrorActionPreference='Stop';"
+        "try{"
+        "  $removed=@(); $missing=@();"
+        "  foreach($n in @('CrealityDailySignin','CrealityGoodsWatch')){"
+        "    $t=Get-ScheduledTask -TaskName $n -ErrorAction SilentlyContinue;"
+        "    if($t){ Unregister-ScheduledTask -TaskName $n -Confirm:$false; $removed+=$n }"
+        "    else { $missing+=$n }"
+        "  }"
+        "  [pscustomobject]@{ok=$true;removed=$removed;missing=$missing} | ConvertTo-Json -Compress"
+        "}catch{"
+        "  [pscustomobject]@{ok=$false;msg=$_.Exception.Message} | ConvertTo-Json -Compress"
+        "}"
+    )
+    data = ps_json(ps, timeout=45)
+    _cache.pop("tasks", None)
+    _set_task_notice(None)
+    if not isinstance(data, dict):
+        return {"ok": False, "msg": "清除失败：无法调用任务计划程序"}
+    if not data.get("ok"):
+        return {"ok": False, "msg": "清除失败：%s" % str(data.get("msg") or "")[:160]}
+    removed = _as_str_list(data.get("removed"))
+    missing = _as_str_list(data.get("missing"))
+    if removed:
+        return {"ok": True, "removed": removed, "missing": missing,
+                "msg": "已清除 Windows 计划任务：%s" % "、".join(removed)}
+    return {"ok": True, "removed": [], "missing": missing,
+            "msg": "当前未检测到本项目的 Windows 计划任务"}
+
+
+def do_tasks_notice_dismiss():
+    """关闭顶部计划任务提示横幅。"""
+    _set_task_notice(None)
+    return {"ok": True, "msg": "已关闭提示"}
 
 
 def get_auth_status(force_check=False):
@@ -772,6 +1079,10 @@ def do_auth_start_browser():
     def on_success(token, uid):
         auth_manager.save_credentials(token, uid, cc.CONFIG_PATH, example_path)
         _cache.clear()
+        try:
+            maybe_auto_setup_tasks()
+        except Exception:
+            pass
 
     return auth_manager.login_manager.start(verify_fn, on_success)
 
@@ -794,17 +1105,24 @@ def do_auth_manual_login(raw_cookie="", model_token="", model_user_id=""):
     example_path = os.path.join(BASE_DIR, "config.example.json")
     auth_manager.save_credentials(token, uid, cc.CONFIG_PATH, example_path)
     _cache.clear()
+    task_setup = None
+    try:
+        task_setup = maybe_auto_setup_tasks()
+    except Exception:
+        task_setup = None
     return {
         "ok": True,
         "msg": "登录验证成功，正在进入控制台…",
         "uid_masked": auth_manager.mask_uid(uid),
+        "task_setup": task_setup,
     }
 
 
-def do_auth_logout():
+def do_auth_logout(remove_tasks=False):
     """退出当前账户并彻底清理本地凭证、监控配置、状态与运行日志。"""
     global _lottery_grant
     auth_manager.login_manager.reset()
+    _set_task_notice(None)
     with _lottery_job_lock:
         if _lottery_job.get("running"):
             _lottery_job["cancel_requested"] = True
@@ -820,11 +1138,22 @@ def do_auth_logout():
         log_paths=[cc.LOG_PATH, wg.LOG_PATH],
         clean_temp_profiles=True,
     )
+    tasks_removed = []
+    if remove_tasks and sys.platform == "win32":
+        try:
+            t_res = do_tasks_remove()
+            tasks_removed = t_res.get("removed") or []
+        except Exception:
+            tasks_removed = []
     _cache.clear()
+    msg = "已退出登录并清理本地账户数据"
+    if tasks_removed:
+        msg += "，并清除计划任务：%s" % "、".join(tasks_removed)
     return {
         "ok": True,
-        "msg": "已退出登录并清理本地账户数据",
+        "msg": msg,
         "removed": cleaned.get("removed") or [],
+        "tasks_removed": tasks_removed,
     }
 
 
@@ -951,7 +1280,16 @@ class Handler(BaseHTTPRequestHandler):
                     payload.get("model_user_id", ""),
                 ))
             if action == "auth_logout":
-                return self._json(do_auth_logout())
+                return self._json(do_auth_logout(remove_tasks=bool(payload.get("remove_tasks", False))))
+            if action == "tasks_install":
+                return self._json(do_tasks_install(
+                    overwrite=bool(payload.get("overwrite", True)),
+                    sign_time=payload.get("time"),
+                ))
+            if action == "tasks_remove":
+                return self._json(do_tasks_remove())
+            if action == "tasks_notice_dismiss":
+                return self._json(do_tasks_notice_dismiss())
             if action == "signin":
                 return self._json(do_signin())
             if action == "lottery_start":

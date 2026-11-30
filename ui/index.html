@@ -216,6 +216,73 @@
     color:#ffe4e6;
   }
 
+  /* Windows Scheduled Tasks Banner & Strip */
+  .task-banner{
+    display:none;
+    margin-bottom:16px;
+    padding:14px 16px;
+    border-radius:var(--r-md);
+    background:linear-gradient(90deg, rgba(16, 185, 129, 0.14), rgba(56, 189, 248, 0.08));
+    border:1px solid var(--ok-line);
+    color:#d1fae5;
+    font-size:13px;
+    line-height:1.55;
+    box-shadow:0 10px 26px -14px rgba(16, 185, 129, .35);
+    align-items:center;
+    justify-content:space-between;
+    gap:14px;
+    flex-wrap:wrap;
+  }
+  .task-banner.show{display:flex}
+  .task-banner.warn{
+    background:linear-gradient(90deg, rgba(245, 158, 11, 0.16), rgba(245, 158, 11, 0.06));
+    border-color:var(--warn-line);
+    color:var(--warn-fg);
+    box-shadow:0 10px 26px -14px rgba(245, 158, 11, .35);
+  }
+  .task-banner.bad{
+    background:linear-gradient(90deg, rgba(251, 113, 133, 0.16), rgba(251, 113, 133, 0.08));
+    border-color:var(--bad-line);
+    color:var(--bad-fg);
+    box-shadow:0 10px 26px -14px rgba(251, 113, 133, .35);
+  }
+  .task-banner-body{flex:1 1 360px; min-width:0}
+  .task-banner-body b{color:#fff}
+  .task-banner-path{
+    display:inline-block;
+    margin-top:4px;
+    background:rgba(7, 11, 20, .75);
+    border:1px solid rgba(148, 210, 255, .2);
+    border-radius:6px;
+    padding:2px 8px;
+    font-family:var(--font-mono);
+    font-size:11.5px;
+    color:#cbd5e1;
+    word-break:break-all;
+  }
+  .task-banner-actions{display:flex; align-items:center; gap:8px; flex-wrap:wrap}
+
+  .task-bar{
+    display:flex;
+    align-items:center;
+    justify-content:space-between;
+    gap:12px;
+    flex-wrap:wrap;
+    margin-bottom:14px;
+    padding:11px 16px;
+    border-radius:var(--r-md);
+    background:var(--surface);
+    backdrop-filter:blur(16px);
+    -webkit-backdrop-filter:blur(16px);
+    border:1px solid var(--line);
+    box-shadow:var(--shadow-card);
+  }
+  .task-bar[hidden], .task-banner[hidden]{display:none !important}
+  .task-bar-info{display:flex; align-items:center; gap:10px; flex-wrap:wrap; min-width:0}
+  .task-bar-title{font-family:var(--font-display); font-size:13.5px; font-weight:600; color:#f8fbff}
+  .task-bar-detail{font-size:12px; color:var(--muted)}
+  .task-bar-actions{display:flex; align-items:center; gap:8px; flex-wrap:wrap}
+
   /* Buttons */
   button{
     font-family:inherit;
@@ -1020,6 +1087,23 @@
     margin-top:7px;
     flex:0 0 auto;
   }
+  .modal-check{
+    display:flex;
+    align-items:flex-start;
+    gap:9px;
+    margin:-6px 0 16px;
+    padding:10px 12px;
+    border-radius:var(--r-sm);
+    background:rgba(14, 165, 233, 0.08);
+    border:1px solid rgba(56, 189, 248, 0.24);
+    font-size:12.5px;
+    color:#e2e8f0;
+    cursor:pointer;
+    user-select:none;
+    line-height:1.45;
+  }
+  .modal-check[hidden]{display:none}
+  .modal-check input{margin-top:2px; accent-color:var(--cyan); cursor:pointer; flex:0 0 auto}
   .modal-actions{display:flex; justify-content:flex-end; gap:9px}
 
   #overlay{
@@ -1413,6 +1497,7 @@
   </header>
 
   <div class="banner" id="banner" role="alert"></div>
+  <div class="task-banner" id="taskBanner" role="status" aria-live="polite" hidden></div>
 
   <section class="kpis reveal d1">
     <div class="kpi" id="kpiSign">
@@ -1461,6 +1546,18 @@
       </div>
       <div class="kpi-value">—</div>
       <div class="kpi-sub"><span>&nbsp;</span></div>
+    </div>
+  </section>
+
+  <section class="task-bar reveal d2" id="taskBar" hidden>
+    <div class="task-bar-info">
+      <span class="task-bar-title">Windows 后台计划任务</span>
+      <span class="pill off" id="taskBarPill">检测中</span>
+      <span class="task-bar-detail" id="taskBarDetail">—</span>
+    </div>
+    <div class="task-bar-actions">
+      <button type="button" class="sm primary" id="btnTasksInstall" hidden>一键创建计划任务</button>
+      <button type="button" class="sm ghost" id="btnTasksRemove" hidden>一键清除计划任务</button>
     </div>
   </section>
 
@@ -1681,6 +1778,10 @@
       </div>
     </div>
     <ul class="modal-list" id="cmList"></ul>
+    <label class="modal-check" id="cmCheckWrap" hidden>
+      <input type="checkbox" id="cmCheck">
+      <span id="cmCheckLabel"></span>
+    </label>
     <div class="modal-actions">
       <button type="button" class="ghost" id="cmCancel">取消</button>
       <button type="button" class="primary" id="cmOk">确认</button>
@@ -1707,6 +1808,7 @@ let autoRefresh = true,
     saving = false,
     openUrl = 'https://www.crealitycloud.cn/shop-center/eshop',
     lastData = null,
+    lastTasksInfo = null,
     fieldMsgTimer = null,
     targetIds = new Set(),
     activeFilter = 'all',
@@ -1784,7 +1886,7 @@ function toast(msg, kind){
 }
 
 let modalResolver = null;
-function confirmModal({ title, subtitle = '', items = [], confirmText = '确认', tone = 'warn' }){
+function confirmModal({ title, subtitle = '', items = [], confirmText = '确认', tone = 'warn', checkbox = null }){
   const modal = $('confirmModal');
   $('cmTitle').textContent = title || '确认操作';
   $('cmSub').textContent = subtitle || '';
@@ -1796,6 +1898,16 @@ function confirmModal({ title, subtitle = '', items = [], confirmText = '确认'
   } else {
     list.innerHTML = '';
     list.style.display = 'none';
+  }
+  const checkWrap = $('cmCheckWrap');
+  const checkEl = $('cmCheck');
+  if(checkbox && checkbox.label){
+    $('cmCheckLabel').textContent = checkbox.label;
+    checkEl.checked = !!checkbox.checked;
+    checkWrap.hidden = false;
+  } else {
+    checkEl.checked = false;
+    checkWrap.hidden = true;
   }
   const badge = $('cmBadge');
   badge.className = 'modal-badge ' + (tone === 'danger' ? 'danger' : tone === 'info' ? 'info' : '');
@@ -2052,6 +2164,163 @@ async function handleLotteryStop(){
   if(r.job) renderLotteryJob(r.job);
 }
 
+function renderTasks(t){
+  lastTasksInfo = t || null;
+  const bar = $('taskBar');
+  const banner = $('taskBanner');
+  if(!t || !t.supported){
+    bar.hidden = true;
+    banner.hidden = true;
+    banner.className = 'task-banner';
+    return;
+  }
+  bar.hidden = false;
+  const sign = t.sign || {};
+  const watch = t.watch || {};
+  const signExists = sign.exists === true;
+  const watchExists = watch.exists === true;
+  const signMatch = signExists && !!sign.matches_current_dir;
+  const watchMatch = watchExists && !!watch.matches_current_dir;
+  const anyExists = signExists || watchExists;
+  const anyOtherDir = (signExists && !signMatch) || (watchExists && !watchMatch);
+  const bothReady = signMatch && watchMatch;
+
+  const pill = $('taskBarPill');
+  const detail = $('taskBarDetail');
+  const btnInstall = $('btnTasksInstall');
+  const btnRemove = $('btnTasksRemove');
+
+  if(bothReady){
+    pill.className = 'pill ok';
+    pill.textContent = '已启用 2/2';
+    detail.textContent = `每日 ${sign.trigger || '08:30'} 自动签到 · 每 5 分钟静默监控库存（当前目录）`;
+    btnInstall.hidden = true;
+    btnRemove.hidden = false;
+  } else if(anyOtherDir){
+    pill.className = 'pill warn';
+    pill.textContent = '指向其他目录';
+    detail.textContent = '检测到本机同名计划任务指向其他目录，未自动覆盖';
+    btnInstall.textContent = '切换到当前目录';
+    btnInstall.hidden = false;
+    btnRemove.hidden = false;
+  } else if(anyExists){
+    const count = (signMatch ? 1 : 0) + (watchMatch ? 1 : 0);
+    pill.className = 'pill warn';
+    pill.textContent = `部分启用 ${count}/2`;
+    detail.textContent = '可一键补齐或清除本项目的 Windows 计划任务';
+    btnInstall.textContent = '补齐计划任务';
+    btnInstall.hidden = false;
+    btnRemove.hidden = false;
+  } else {
+    pill.className = 'pill off';
+    pill.textContent = '未创建';
+    detail.textContent = '创建后可在后台静默运行每日签到（08:30）与库存雷达（每 5 分钟）';
+    btnInstall.textContent = '一键创建计划任务';
+    btnInstall.hidden = false;
+    btnRemove.hidden = true;
+  }
+
+  const notice = t.notice || null;
+  if(notice && notice.kind === 'auto_created'){
+    banner.hidden = false;
+    banner.className = 'task-banner show';
+    banner.innerHTML = `<div class="task-banner-body"><div><b>已自动创建 Windows 计划任务</b> — ${esc(notice.msg || '')}</div>${notice.repo_dir ? `<div class="task-banner-path">工作目录：${esc(notice.repo_dir)}</div>` : ''}</div><div class="task-banner-actions"><button type="button" class="sm ghost" id="btnTaskDismiss">我知道了</button><button type="button" class="sm danger" id="btnTaskBannerRemove">一键清除计划任务</button></div>`;
+    $('btnTaskDismiss').onclick = handleTasksNoticeDismiss;
+    $('btnTaskBannerRemove').onclick = handleTasksRemove;
+  } else if((notice && notice.kind === 'conflict') || anyOtherDir){
+    const msg = (notice && notice.msg) || '检测到系统中已存在指向其他目录的同名计划任务（CrealityDailySignin / CrealityGoodsWatch），为避免破坏原有配置未自动覆盖。';
+    const otherPaths = [sign, watch]
+      .filter(item => item && item.exists && !item.matches_current_dir)
+      .map(item => item.workDir || item.arguments || '')
+      .filter(Boolean);
+    banner.hidden = false;
+    banner.className = 'task-banner show warn';
+    banner.innerHTML = `<div class="task-banner-body"><div><b>发现其他目录的计划任务</b> — ${esc(msg)}</div>${otherPaths.length ? `<div class="task-banner-path">原指向：${esc(otherPaths[0])}</div>` : ''}</div><div class="task-banner-actions"><button type="button" class="sm primary" id="btnTaskBannerSwitch">切换到当前目录</button><button type="button" class="sm ghost" id="btnTaskBannerRemove">一键清除</button>${notice ? '<button type="button" class="sm ghost" id="btnTaskDismiss">忽略</button>' : ''}</div>`;
+    $('btnTaskBannerSwitch').onclick = () => handleTasksInstall(true);
+    $('btnTaskBannerRemove').onclick = handleTasksRemove;
+    if($('btnTaskDismiss')) $('btnTaskDismiss').onclick = handleTasksNoticeDismiss;
+  } else if(notice && notice.kind === 'error'){
+    banner.hidden = false;
+    banner.className = 'task-banner show bad';
+    banner.innerHTML = `<div class="task-banner-body"><div><b>计划任务自动创建未完成</b> — ${esc(notice.msg || '')}</div></div><div class="task-banner-actions"><button type="button" class="sm primary" id="btnTaskBannerRetry">重试创建</button><button type="button" class="sm ghost" id="btnTaskDismiss">关闭提示</button></div>`;
+    $('btnTaskBannerRetry').onclick = () => handleTasksInstall(false);
+    $('btnTaskDismiss').onclick = handleTasksNoticeDismiss;
+  } else {
+    banner.hidden = true;
+    banner.className = 'task-banner';
+    banner.innerHTML = '';
+  }
+}
+
+async function handleTasksInstall(overwrite){
+  if(busy) return;
+  const t = lastTasksInfo || {};
+  const sign = t.sign || {}, watch = t.watch || {};
+  const anyOtherDir = (sign.exists && !sign.matches_current_dir) || (watch.exists && !watch.matches_current_dir);
+  if(overwrite && anyOtherDir){
+    const ok = await confirmModal({
+      title: '切换 Windows 计划任务到当前目录',
+      subtitle: '将把本机 CrealityDailySignin 与 CrealityGoodsWatch 重新指向当前项目目录。',
+      items: [
+        `新工作目录：${t.repo_dir || '当前项目目录'}`,
+        '原有目录对应的旧计划任务指向将被替换（不会删除旧目录中的文件）'
+      ],
+      confirmText: '确认切换',
+      tone: 'warn'
+    });
+    if(!ok) return;
+  }
+  busy = true;
+  $('btnTasksInstall').disabled = true;
+  try{
+    const curTime = $('signTime').value.trim();
+    const payload = { overwrite: !!overwrite };
+    if(/^([01]\d|2[0-3]):[0-5]\d$/.test(curTime)) payload.time = curTime;
+    await act('tasks_install', payload);
+  }finally{
+    $('btnTasksInstall').disabled = false;
+    busy = false;
+  }
+}
+
+async function handleTasksRemove(){
+  if(busy) return;
+  const ok = await confirmModal({
+    title: '一键清除 Windows 计划任务',
+    subtitle: '将从本机 Windows 任务计划程序中移除以下自动化任务：',
+    items: [
+      'CrealityDailySignin（每日自动签到）',
+      'CrealityGoodsWatch（商品库存监控）',
+      '仅移除系统计划任务，不会删除代码、config.json 或历史日志；日后可随时一键重建'
+    ],
+    confirmText: '确认清除',
+    tone: 'danger'
+  });
+  if(!ok) return;
+  busy = true;
+  $('btnTasksRemove').disabled = true;
+  try{
+    await act('tasks_remove');
+  }finally{
+    $('btnTasksRemove').disabled = false;
+    busy = false;
+  }
+}
+
+async function handleTasksNoticeDismiss(){
+  try{
+    await api('/api/action', {
+      method:'POST',
+      headers:{'Content-Type':'application/json'},
+      body: JSON.stringify({action:'tasks_notice_dismiss'})
+    });
+    $('taskBanner').hidden = true;
+    $('taskBanner').className = 'task-banner';
+  }catch(e){
+    toast('操作失败：' + e.message, 'err');
+  }
+}
+
 function render(d){
   $('updated').textContent = '同步于 ' + (d.now || '').slice(11);
 
@@ -2067,6 +2336,8 @@ function render(d){
   } else {
     b.className = 'banner';
   }
+
+  renderTasks(d.tasks);
 
   // KPIs
   const s = d.sign || {};
@@ -2138,7 +2409,10 @@ function render(d){
   const timeInput = $('signTime');
   if(document.activeElement !== timeInput && !saving) timeInput.value = s.trigger || '';
   if(!s.trigger && !$('fieldMsg').classList.contains('err') && !$('fieldMsg').classList.contains('ok')){
-    showFieldMsg('未设置，保存后默认 08:30');
+    const missingTask = d.tasks && d.tasks.supported && d.tasks.sign && d.tasks.sign.exists === false;
+    showFieldMsg(missingTask ? '尚未创建计划任务，请先上方一键创建' : '未设置，保存后默认 08:30');
+  } else if(s.trigger && !$('fieldMsg').classList.contains('err') && !$('fieldMsg').classList.contains('ok')){
+    $('fieldMsg').classList.remove('show');
   }
   $('signLog').innerHTML = fmtLogHtml(s.log || []);
 
@@ -2416,6 +2690,8 @@ $('btnSign').onclick = async () => {
 };
 
 $('btnTestNotify').onclick = () => act('test_notify');
+$('btnTasksInstall').onclick = () => handleTasksInstall(true);
+$('btnTasksRemove').onclick = handleTasksRemove;
 
 const timeInput = $('signTime');
 timeInput.addEventListener('blur', () => {
@@ -2696,6 +2972,10 @@ $('btnAccount').onclick = () => openLoginGate('switch');
 $('btnAuthBack').onclick = () => enterMainUI(false);
 
 async function handleLogout(){
+  const t = lastTasksInfo || {};
+  const sign = t.sign || {}, watch = t.watch || {};
+  const hasAnyTasks = !!(t.supported && (sign.exists === true || watch.exists === true));
+  const hasCurrentDirTasks = !!(t.supported && ((sign.exists && sign.matches_current_dir) || (watch.exists && watch.matches_current_dir)));
   const ok = await confirmModal({
     title: '退出登录并清理本地数据',
     subtitle: '将自动删除本地保存的账号凭证、监控配置、运行状态与日志。',
@@ -2705,14 +2985,19 @@ async function handleLogout(){
       '退出后自动签到、库存监控和批量抽奖将暂停，直至重新登录'
     ],
     confirmText: '确认退出并清理',
-    tone: 'danger'
+    tone: 'danger',
+    checkbox: hasAnyTasks ? {
+      label: '同时清除本机 Windows 计划任务（CrealityDailySignin / CrealityGoodsWatch）',
+      checked: hasCurrentDirTasks
+    } : null
   });
   if(!ok) return;
+  const remove_tasks = hasAnyTasks ? !!$('cmCheck').checked : false;
   try{
     const r = await api('/api/action', {
       method:'POST',
       headers:{'Content-Type':'application/json'},
-      body: JSON.stringify({action:'auth_logout'})
+      body: JSON.stringify({action:'auth_logout', remove_tasks})
     });
     if(r.ok){
       currentUidMasked = '';

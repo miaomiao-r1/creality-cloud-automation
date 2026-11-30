@@ -38,11 +38,13 @@ _orig_wg_state_path = wg.STATE_PATH
 _orig_wg_log_path = wg.LOG_PATH
 _orig_quiet_call = us.quiet_call
 _orig_login_mgr = am.login_manager
+_orig_auto_setup = us.maybe_auto_setup_tasks
 
 cc.LOG_PATH = os.path.join(_tmp, "signin.log")
 us.WATCH_CFG_PATH = os.path.join(_tmp, "goods_watch.json")
 wg.STATE_PATH = os.path.join(_tmp, "watch_state.json")
 wg.LOG_PATH = os.path.join(_tmp, "watch.log")
+us.maybe_auto_setup_tasks = lambda: {"ok": True, "skipped": True}
 
 
 def cleanup_all():
@@ -53,6 +55,7 @@ def cleanup_all():
     wg.LOG_PATH = _orig_wg_log_path
     us.quiet_call = _orig_quiet_call
     am.login_manager = _orig_login_mgr
+    us.maybe_auto_setup_tasks = _orig_auto_setup
     shutil.rmtree(_tmp, ignore_errors=True)
 
 
