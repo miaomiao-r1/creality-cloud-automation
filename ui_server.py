@@ -49,7 +49,7 @@ _task_notice = None
 _task_notice_lock = threading.Lock()
 
 STATUS_TEXT = {1: "有货", 2: "补货中", 0: "已下架"}
-STATUS_KIND = {1: "ok", 2: "warn", 0: "off"}
+STATUS_KIND = {1: "ok", 2: "warn", 0: "bad"}
 
 
 # ---------------- 基础设施 ----------------
@@ -127,17 +127,29 @@ def quiet_call(cfg, path, payload=None, method="POST", extra_headers=None):
 def quiet_goods(cfg):
     """分页拉全部商品，返回 {id: goods}"""
     goods = {}
-    for page in range(1, 7):
+    for page in range(1, wg.MAX_GOODS_PAGES + 1):
         r = quiet_call(cfg, wg.LIST_API, {"page": page, "pageSize": 20})
         if r.get("code") == cc.CODE_INVALID_TOKEN:
             return None, "token"
         if r.get("code") != 0:
             return None, "network"
-        lst = (r.get("result") or {}).get("list") or []
+        res = r.get("result") or {}
+        lst = res.get("list") or []
         if not lst:
             break
+        added = 0
         for g in lst:
-            goods[g["id"]] = g
+            gid = g.get("id")
+            if gid is None:
+                continue
+            if gid not in goods:
+                added += 1
+            goods[gid] = g
+        if added == 0:
+            break
+        total_count = res.get("totalCount")
+        if isinstance(total_count, int) and total_count >= 0 and len(goods) >= total_count:
+            break
     return goods, None
 
 
@@ -404,41 +416,99 @@ def write_watch_cfg(cfg):
 
 
 def watch_state():
-    try:
-        with open(os.path.join(BASE_DIR, "watch_state.json"), "r", encoding="utf-8") as f:
-            return json.load(f)
-    except Exception:
-        return {}
+    return wg.load_state()
 
 
-def build_targets(wcfg, items):
-    """用已缓存的商品快照组装监控列表，避免重复请求接口"""
+def build_targets(wcfg, items, goods_err=None):
+    """用已缓存的商品快照组装监控列表，避免重复请求接口。"""
     gmap = {g["id"]: g for g in items}
     state = watch_state()
+    catalog_ok = (goods_err is None) and bool(items)
+    now_ts = int(time.time())
+    state_changed = False
     out = []
     for t in (wcfg.get("targets") or []):
         gid = t.get("id")
         g = gmap.get(gid)
-        st = state.get(gid) or {}
+        raw_st = state.get(gid)
+        st = raw_st if isinstance(raw_st, dict) else {}
         auto_buy = wg.target_auto_buy(wcfg, t, state)
         bought = bool(st.get("bought"))
-        if not g:
-            out.append({
-                "id": gid, "name": t.get("name") or gid, "pic": "",
-                "cost": None, "remain": None, "total": None,
-                "in_stock": False, "statusText": "未找到", "statusKind": "off",
-                "notifiedAt": st.get("notified_at") or 0,
-                "auto_buy": auto_buy, "bought": bought,
-                "missing": True,
-            })
+
+        if g is not None and g.get("stockStatus") != 0:
+            if st.get("delisted") or st.get("delisted_at") or st.get("delisted_notified_at"):
+                rec = state.setdefault(gid, dict(st))
+                rec["delisted"] = False
+                rec["delisted_at"] = 0
+                rec["delisted_notified_at"] = 0
+                state_changed = True
+            item = dict(g)
+            item["name"] = g.get("name") or t.get("name") or gid
+            item["notifiedAt"] = st.get("notified_at") or 0
+            item["auto_buy"] = auto_buy
+            item["bought"] = bought
+            item["missing"] = False
+            item["delisted"] = False
+            item["delistedAt"] = 0
+            out.append(item)
             continue
-        item = dict(g)
-        item["name"] = g.get("name") or t.get("name") or gid
-        item["notifiedAt"] = st.get("notified_at") or 0
-        item["auto_buy"] = auto_buy
-        item["bought"] = bought
-        item["missing"] = False
-        out.append(item)
+
+        if (g is None and catalog_ok) or (g is not None and g.get("stockStatus") == 0):
+            delisted_at = int(st.get("delisted_at") or 0)
+            if not delisted_at or not st.get("delisted") or st.get("in_stock"):
+                if not delisted_at:
+                    delisted_at = now_ts
+                rec = state.setdefault(gid, {
+                    "in_stock": False,
+                    "notified_at": int(st.get("notified_at") or 0),
+                    "bought": bought,
+                })
+                rec["in_stock"] = False
+                rec["delisted"] = True
+                rec["delisted_at"] = delisted_at
+                rec.setdefault("delisted_notified_at", int(st.get("delisted_notified_at") or 0))
+                state_changed = True
+            if g is None:
+                item = {
+                    "id": gid, "name": t.get("name") or gid, "pic": "",
+                    "cost": None, "remain": None, "total": None,
+                    "in_stock": False, "statusText": "已下架", "statusKind": "bad",
+                    "notifiedAt": st.get("notified_at") or 0,
+                    "auto_buy": auto_buy, "bought": bought,
+                    "missing": True, "delisted": True, "delistedAt": delisted_at,
+                }
+            else:
+                item = dict(g)
+                item["name"] = g.get("name") or t.get("name") or gid
+                item["in_stock"] = False
+                item["statusText"] = "已下架"
+                item["statusKind"] = "bad"
+                item["notifiedAt"] = st.get("notified_at") or 0
+                item["auto_buy"] = auto_buy
+                item["bought"] = bought
+                item["missing"] = False
+                item["delisted"] = True
+                item["delistedAt"] = delisted_at
+            out.append(item)
+            continue
+
+        if st.get("delisted"):
+            status_text, status_kind, is_delisted, delisted_at = (
+                "已下架", "bad", True, int(st.get("delisted_at") or 0)
+            )
+        else:
+            status_text, status_kind, is_delisted, delisted_at = "待刷新", "off", False, 0
+        out.append({
+            "id": gid, "name": t.get("name") or gid, "pic": "",
+            "cost": None, "remain": None, "total": None,
+            "in_stock": False, "statusText": status_text, "statusKind": status_kind,
+            "notifiedAt": st.get("notified_at") or 0,
+            "auto_buy": auto_buy, "bought": bought,
+            "missing": True, "delisted": is_delisted, "delistedAt": delisted_at,
+        })
+
+    if state_changed:
+        wg.save_state(state)
     return out
 
 
@@ -451,7 +521,7 @@ def build_overview():
     acct = account_cached()
     lottery_pack = lottery_cached()
     items = goods_pack.get("items") or []
-    targets = build_targets(wcfg, items)
+    targets = build_targets(wcfg, items, goods_err=goods_pack.get("err"))
 
     in_stock = [g for g in items if g["in_stock"]]
     watched_ids = {t["id"] for t in targets}
@@ -472,6 +542,7 @@ def build_overview():
         "watch": {
             "auto_buy_on": len([t for t in targets if t.get("auto_buy")]),
             "auto_buy_total": len(targets),
+            "delisted_count": len([t for t in targets if t.get("delisted")]),
             "open_url": wcfg.get("open_url", ""),
             "poll_interval": wcfg.get("poll_interval", 180),
             "next_check": int(wstate.get(wg.NEXT_CHECK_KEY) or 0),
@@ -722,6 +793,13 @@ def do_add_target(gid):
     wcfg.setdefault("targets", []).append(
         {"id": gid, "name": goods[gid].get("name") or gid, "auto_buy": False})
     write_watch_cfg(wcfg)
+    st = wg.load_state()
+    rec = st.get(gid)
+    if isinstance(rec, dict) and (rec.get("delisted") or rec.get("delisted_at") or rec.get("delisted_notified_at")):
+        rec["delisted"] = False
+        rec["delisted_at"] = 0
+        rec["delisted_notified_at"] = 0
+        wg.save_state(st)
     return {"ok": True, "msg": "已加入监控：%s" % goods[gid].get("name")}
 
 
