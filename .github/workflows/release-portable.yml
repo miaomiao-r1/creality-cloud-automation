@@ -33,7 +33,7 @@ jobs:
       - name: Run syntax check and regression tests
         shell: pwsh
         run: |
-          python -B -m py_compile auth_manager.py creality_checkin.py lottery.py watch_goods.py ui_server.py
+          python -B -m py_compile auth_manager.py boost.py creality_checkin.py lottery.py watch_goods.py ui_server.py
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           Get-ChildItem tests/*.py | Sort-Object Name | ForEach-Object {
             Write-Host "Running $($_.FullName)"
@@ -65,6 +65,7 @@ jobs:
 
           $files = @(
             "auth_manager.py",
+            "boost.py",
             "creality_checkin.py",
             "lottery.py",
             "watch_goods.py",
@@ -94,7 +95,7 @@ jobs:
           try {
             & $pyExe -B -c '
           import os
-          import auth_manager, creality_checkin, lottery, watch_goods, ui_server
+          import auth_manager, boost, creality_checkin, lottery, watch_goods, ui_server
           root = os.environ["STAGE_ROOT"]
           assert os.path.normcase(ui_server.__file__).startswith(os.path.normcase(root)), ui_server.__file__
           got = os.path.normcase(ui_server.resolve_pythonw(root))
