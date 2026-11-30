@@ -66,6 +66,7 @@ LIST_API = "/api/rest/lottery/eshop/goods/list"
 BUY_API = "/api/cxy/v2/goods/buy"
 ADDR_API = "/api/cxy/v2/user/userAddressList"
 INFO_API = "/api/cxy/v3/user/getInfo"
+MAX_GOODS_PAGES = 20
 
 try:
     sys.stdout.reconfigure(encoding="utf-8", errors="replace")
@@ -149,8 +150,10 @@ def load_state():
 
 def save_state(state):
     try:
-        with open(STATE_PATH, "w", encoding="utf-8") as f:
+        tmp = STATE_PATH + ".tmp"
+        with open(tmp, "w", encoding="utf-8") as f:
             json.dump(state, f, ensure_ascii=False, indent=2)
+        os.replace(tmp, STATE_PATH)
     except Exception:
         pass
 
@@ -277,23 +280,41 @@ def notify(title, body, url=""):
 
 # ---------------- 数据获取 ----------------
 
+def _fmt_ts(ts):
+    if not ts:
+        return ""
+    return datetime.fromtimestamp(int(ts)).strftime("%Y-%m-%d %H:%M:%S")
+
+
 def fetch_goods(cfg, targets=None):
     """分页拉商品列表；给出 targets 时，凑齐目标商品即提前停止翻页。
     返回 (goods, err)：err 取值 None / "token" / "network"。"""
     want = {str(t.get("id")) for t in (targets or []) if t.get("id")}
     goods = {}
-    for page in range(1, 7):
+    for page in range(1, MAX_GOODS_PAGES + 1):
         r = call_api(cfg, LIST_API, {"page": page, "pageSize": 20})
         if r.get("code") == CODE_INVALID_TOKEN:
             return None, "token"
         if r.get("code") != 0:
             return None, "network"
-        lst = (r.get("result") or {}).get("list") or []
+        res = r.get("result") or {}
+        lst = res.get("list") or []
         if not lst:
             break
+        added = 0
         for g in lst:
-            goods[g["id"]] = g
+            gid = g.get("id")
+            if gid is None:
+                continue
+            if gid not in goods:
+                added += 1
+            goods[gid] = g
+        if added == 0:
+            break
         if want and want.issubset({str(k) for k in goods.keys()}):
+            break
+        total_count = res.get("totalCount")
+        if isinstance(total_count, int) and total_count >= 0 and len(goods) >= total_count:
             break
     return goods, None
 
@@ -301,6 +322,11 @@ def fetch_goods(cfg, targets=None):
 def fetch_all_goods(cfg):
     """兼容旧调用：分页拉全部商品"""
     return fetch_goods(cfg, None)
+
+
+def is_delisted(g):
+    """商品已从官方列表移除或 stockStatus=0 均视为已下架"""
+    return g is None or g.get("stockStatus") == 0
 
 
 def is_in_stock(g):
@@ -487,24 +513,49 @@ def check_once(cfg, wcfg, state):
         log("接口请求失败（网络异常/HTTP 5xx/429），本轮计入连续失败")
         return "network"
 
+    if not goods:
+        if targets:
+            log("商品目录返回为空，跳过本轮库存与下架判定（防误报）")
+        return "ok"
+
     target_ids = {str(t.get("id")) for t in targets}
     changed = False
     now_ts = int(time.time())
     for t in targets:
         gid = t.get("id")
         g = goods.get(gid)
-        if not g:
-            missing_log = state.setdefault(MISSING_KEY, {})
-            if now_ts - int(missing_log.get(gid) or 0) > 86400:
-                log("未找到商品 %s（%s），可能已下架（24 小时内不重复提示）" % (gid, t.get("name", "")))
-                missing_log[gid] = now_ts
+        st = state.setdefault(gid, {"in_stock": False, "notified_at": 0, "bought": False})
+        name = (g.get("name") if isinstance(g, dict) else None) or t.get("name") or gid
+
+        if is_delisted(g):
+            if st.get("in_stock"):
+                st["in_stock"] = False
+                changed = True
+            if not st.get("delisted") or not st.get("delisted_at"):
+                detected_at = int(st.get("delisted_at") or now_ts)
+                st["delisted"] = True
+                st["delisted_at"] = detected_at
+                changed = True
+            if not st.get("delisted_notified_at"):
+                detected_at = int(st.get("delisted_at") or now_ts)
+                ts_text = _fmt_ts(detected_at)
+                log("⚠ 检测到商品已下架：%s（%s，监测时间 %s）" % (name, gid, ts_text))
+                notify("创想云商品下架提醒",
+                       "%s 已被官方下架（监测时间：%s）" % (name, ts_text),
+                       wcfg.get("open_url", ""))
+                st["delisted_notified_at"] = now_ts
                 changed = True
             continue
 
-        st = state.setdefault(gid, {"in_stock": False, "notified_at": 0, "bought": False})
+        if st.get("delisted") or st.get("delisted_at") or st.get("delisted_notified_at"):
+            log("商品已重新上架：%s" % name)
+            st["delisted"] = False
+            st["delisted_at"] = 0
+            st["delisted_notified_at"] = 0
+            changed = True
+
         stock = is_in_stock(g)
         remain = g.get("currentQuanity")
-        name = g.get("name") or t.get("name") or gid
 
         if not stock:
             if st.get("in_stock"):
