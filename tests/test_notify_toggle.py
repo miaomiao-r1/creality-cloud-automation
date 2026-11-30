@@ -174,9 +174,9 @@ ui.quiet_goods = lambda cfg: ({
 }, None)
 ui.quiet_call = lambda cfg, path, payload=None, method="POST", extra_headers=None: (
     {"code": 0, "result": {"walletUserInfo": {"kwbeans": 500}}} if path == wg.INFO_API
-    else {"code": 0, "msg": "ok"}
+    else ({"code": 0, "result": {"list": [{"id": "addr-1", "isDefault": 1}]}} if path == wg.ADDR_API
+          else {"code": 0, "msg": "ok"})
 )
-wg.resolve_buy_address = lambda cfg, wcfg: {"id": "addr-1"}
 
 notifies.clear()
 write_cfg({"notify_enabled": False, "use_popup": True, "targets": []})
