@@ -644,6 +644,40 @@
     transition:width .35s var(--ease);
   }
   .autobuy-hint{margin-top:6px; font-size:11.5px; color:var(--dim)}
+  .autobuy-addr-line{
+    margin-top:8px;
+    padding-top:8px;
+    border-top:1px dashed rgba(148, 210, 255, 0.12);
+    display:flex;
+    align-items:center;
+    justify-content:space-between;
+    gap:8px;
+    font-size:11.5px;
+    color:var(--muted);
+    min-width:0;
+  }
+  .autobuy-addr-text{
+    min-width:0;
+    overflow:hidden;
+    text-overflow:ellipsis;
+    white-space:nowrap;
+  }
+  .autobuy-addr-text b{color:var(--text); font-weight:500}
+  .autobuy-addr-text.is-empty{color:var(--bad-fg)}
+  .autobuy-addr-text.is-warn{color:var(--warn-fg)}
+  .link-btn{
+    appearance:none;
+    background:transparent;
+    border:0;
+    padding:0;
+    color:var(--cyan);
+    font-size:11.5px;
+    font-weight:500;
+    cursor:pointer;
+    flex:0 0 auto;
+    text-decoration:none;
+  }
+  .link-btn:hover{text-decoration:underline; background:transparent !important}
 
   .action-bar{display:flex; align-items:center; gap:8px; flex-wrap:wrap; margin-bottom:14px}
 
@@ -889,6 +923,209 @@
   }
   .delisted-banner.show{display:flex}
   .delisted-banner svg{width:16px; height:16px; flex:0 0 auto; color:var(--bad-fg)}
+
+  /* Shipping Address Preview & Modal */
+  .addr-bar{
+    display:flex;
+    align-items:center;
+    justify-content:space-between;
+    gap:14px;
+    margin-bottom:12px;
+    padding:12px 14px;
+    border-radius:var(--r-md);
+    background:linear-gradient(105deg, rgba(56, 189, 248, 0.08), rgba(7, 11, 20, 0.56) 62%);
+    border:1px solid rgba(56, 189, 248, 0.22);
+    flex-wrap:wrap;
+  }
+  .addr-bar.is-empty{
+    background:linear-gradient(105deg, rgba(244, 63, 94, 0.13), rgba(7, 11, 20, 0.62) 62%);
+    border-color:var(--bad-line);
+  }
+  .addr-bar.is-warn{
+    background:linear-gradient(105deg, rgba(245, 158, 11, 0.12), rgba(7, 11, 20, 0.62) 62%);
+    border-color:var(--warn-line);
+  }
+  .addr-bar-left{
+    display:flex;
+    align-items:flex-start;
+    gap:11px;
+    min-width:0;
+    flex:1 1 320px;
+  }
+  .addr-icon{
+    width:34px; height:34px;
+    border-radius:10px;
+    flex:0 0 auto;
+    display:flex; align-items:center; justify-content:center;
+    background:var(--cyan-soft);
+    border:1px solid var(--cyan-line);
+    color:var(--cyan);
+    margin-top:1px;
+  }
+  .addr-bar.is-empty .addr-icon{background:var(--bad-soft); border-color:var(--bad-line); color:var(--bad-fg)}
+  .addr-bar.is-warn .addr-icon{background:var(--warn-soft); border-color:var(--warn-line); color:var(--warn-fg)}
+  .addr-icon svg{width:16px; height:16px}
+  .addr-main{min-width:0; flex:1}
+  .addr-head{
+    display:flex;
+    align-items:center;
+    gap:8px;
+    flex-wrap:wrap;
+    margin-bottom:4px;
+  }
+  .addr-label{font-size:12.5px; font-weight:600; color:#f3f8ff}
+  .addr-contact{
+    font-size:13px;
+    font-weight:600;
+    color:var(--text);
+    display:flex;
+    align-items:center;
+    gap:8px;
+    flex-wrap:wrap;
+  }
+  .addr-phone{
+    font-family:var(--font-mono);
+    font-size:12px;
+    font-weight:500;
+    color:var(--muted);
+  }
+  .addr-detail{
+    margin-top:2px;
+    font-size:12.5px;
+    color:#cbd5e1;
+    line-height:1.45;
+    word-break:break-word;
+  }
+  .addr-note{
+    margin-top:4px;
+    font-size:11.5px;
+    color:var(--muted);
+    line-height:1.45;
+  }
+  .addr-bar.is-empty .addr-note{color:#fecdd3}
+  .addr-bar.is-warn .addr-note{color:var(--warn-fg)}
+  .addr-actions{
+    display:flex;
+    align-items:center;
+    gap:7px;
+    flex-wrap:wrap;
+    flex:0 0 auto;
+  }
+  .btn-link{
+    font-family:inherit;
+    font-size:12px;
+    font-weight:500;
+    cursor:pointer;
+    border-radius:8px;
+    border:1px solid var(--line);
+    background:rgba(10, 16, 29, 0.45);
+    color:var(--text);
+    padding:5px 11px;
+    display:inline-flex;
+    align-items:center;
+    justify-content:center;
+    gap:5px;
+    text-decoration:none;
+    white-space:nowrap;
+    transition:background .18s var(--ease), border-color .18s var(--ease), filter .18s var(--ease);
+  }
+  .btn-link:hover{background:var(--surface-hover); border-color:var(--line-strong)}
+  .btn-link.primary{
+    background:linear-gradient(135deg, #0ea5e9 0%, #2563eb 100%);
+    border-color:rgba(125, 211, 252, 0.45);
+    color:#fff;
+    font-weight:600;
+    box-shadow:0 6px 18px -6px rgba(14, 165, 233, .65);
+  }
+  .btn-link.primary:hover{filter:brightness(1.09)}
+
+  .modal-card.addr-modal-card{max-width:560px}
+  .addr-option-list{
+    display:flex;
+    flex-direction:column;
+    gap:8px;
+    max-height:300px;
+    overflow-y:auto;
+    margin:12px 0;
+    padding-right:2px;
+  }
+  .addr-option{
+    display:flex;
+    align-items:flex-start;
+    gap:10px;
+    padding:11px 12px;
+    border-radius:var(--r-sm);
+    background:rgba(7, 11, 20, 0.62);
+    border:1px solid var(--line);
+    cursor:pointer;
+    text-align:left;
+    width:100%;
+    transition:border-color .16s var(--ease), background .16s var(--ease);
+  }
+  .addr-option:hover{
+    border-color:rgba(56, 189, 248, 0.4);
+    background:rgba(15, 24, 42, 0.85);
+  }
+  .addr-option.selected{
+    border-color:var(--cyan);
+    background:rgba(14, 165, 233, 0.12);
+    box-shadow:0 0 0 1px rgba(56, 189, 248, 0.25);
+  }
+  .addr-radio{
+    width:16px; height:16px;
+    border-radius:50%;
+    border:1.5px solid var(--dim);
+    margin-top:2px;
+    flex:0 0 auto;
+    display:flex; align-items:center; justify-content:center;
+  }
+  .addr-option.selected .addr-radio{border-color:var(--cyan)}
+  .addr-option.selected .addr-radio::after{
+    content:"";
+    width:8px; height:8px;
+    border-radius:50%;
+    background:var(--cyan);
+  }
+  .addr-option-body{min-width:0; flex:1; white-space:normal}
+  .addr-option-top{
+    display:flex;
+    align-items:center;
+    gap:7px;
+    flex-wrap:wrap;
+    font-size:13px;
+    font-weight:600;
+    color:#f3f8ff;
+  }
+  .addr-option-desc{
+    margin-top:4px;
+    font-size:12px;
+    color:var(--muted);
+    line-height:1.45;
+  }
+  .addr-official-tip{
+    padding:10px 12px;
+    border-radius:var(--r-sm);
+    background:rgba(14, 165, 233, 0.08);
+    border:1px solid rgba(56, 189, 248, 0.22);
+    font-size:12px;
+    color:#cbd5e1;
+    line-height:1.55;
+    margin-bottom:14px;
+  }
+  .addr-official-tip b{color:#fff}
+  .addr-modal-foot{
+    display:flex;
+    align-items:center;
+    justify-content:space-between;
+    gap:10px;
+    flex-wrap:wrap;
+  }
+  .addr-modal-foot-left, .addr-modal-foot-right{
+    display:flex;
+    align-items:center;
+    gap:8px;
+    flex-wrap:wrap;
+  }
   .status-cell{display:flex; flex-direction:column; align-items:flex-start; gap:4px}
   .delisted-time{
     font-family:var(--font-mono);
@@ -1384,6 +1621,8 @@
     .kv-grid{grid-template-columns:1fr}
     .search-wrap{width:100%}
     .gname{max-width:155px}
+    .addr-bar{flex-direction:column; align-items:stretch}
+    .addr-actions{justify-content:flex-start}
   }
 </style>
 </head>
@@ -1673,6 +1912,9 @@
         </div>
         <div class="progress-track"><div class="progress-fill" id="buyProgressFill"></div></div>
         <div class="autobuy-hint">按商品单独控制，可在下方「监控中的商品」逐项开启或关闭</div>
+        <div class="autobuy-addr-line" id="autobuyAddrLine">
+          <span class="autobuy-addr-text">收货地址：加载中…</span>
+        </div>
       </div>
 
       <div class="action-bar">
@@ -1756,6 +1998,17 @@
       <h2 class="card-title"><span class="accent-bar"></span>监控中的商品</h2>
       <span class="card-sub-tag" id="targetTag">0 个目标</span>
     </div>
+    <div class="addr-bar" id="addressPreviewBar">
+      <div class="addr-bar-left">
+        <div class="addr-icon">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 10c0 7-9 13-9 13s-9-6-9-13a9 9 0 0 1 18 0z"/><circle cx="12" cy="10" r="3"/></svg>
+        </div>
+        <div class="addr-main">
+          <div class="addr-head"><span class="addr-label">自动购买 / 兑换收货地址</span><span class="pill off">加载中</span></div>
+          <div class="addr-note">正在读取创想云收货地址…</div>
+        </div>
+      </div>
+    </div>
     <div class="delisted-banner" id="delistedBanner" role="alert"></div>
     <div class="table-wrap">
       <table>
@@ -1829,6 +2082,34 @@
   </div>
 </div>
 
+<div class="modal-backdrop" id="addressModal" role="dialog" aria-modal="true" aria-labelledby="amTitle">
+  <div class="modal-card addr-modal-card">
+    <div class="modal-head">
+      <div class="modal-badge info">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 10c0 7-9 13-9 13s-9-6-9-13a9 9 0 0 1 18 0z"/><circle cx="12" cy="10" r="3"/></svg>
+      </div>
+      <div>
+        <h3 class="modal-title" id="amTitle">收货地址预览与选择</h3>
+        <div class="modal-sub" id="amSub">自动购买与手动兑换将使用下方选中的收货地址</div>
+      </div>
+    </div>
+    <div class="addr-option-list" id="amList"></div>
+    <div class="addr-official-tip">
+      <b>新增、修改或删除地址</b>：创想云地址校验依赖官网省市区编码与风控规则，请前往创想云官网「地址管理」完成后，再点击下方「同步官网地址」即可立即生效。
+    </div>
+    <div class="addr-modal-foot">
+      <div class="addr-modal-foot-left">
+        <a class="btn-link" id="amOfficialLink" href="https://www.crealitycloud.cn/shop-center/eshop" target="_blank" rel="noopener noreferrer">前往官网设置地址 ↗</a>
+        <button type="button" class="sm ghost" id="amSync">同步官网地址</button>
+      </div>
+      <div class="addr-modal-foot-right">
+        <button type="button" class="ghost sm" id="amCancel">取消</button>
+        <button type="button" class="primary sm" id="amSave">保存选择</button>
+      </div>
+    </div>
+  </div>
+</div>
+
 <div id="overlay" role="dialog" aria-modal="true" aria-labelledby="ov-title">
   <div class="ov-card">
     <div class="ov-title" id="ov-title">面板已停止</div>
@@ -1863,7 +2144,10 @@ let autoRefresh = true,
     lotteryPendingSince = 0,
     lotteryStarting = false,
     lotteryPolling = false,
-    lotteryPollTimer = null;
+    lotteryPollTimer = null,
+    lastAddress = null,
+    addrModalSelectedId = '',
+    addrBusy = false;
 
 function esc(s){
   return String(s == null ? '' : s).replace(/[&<>"']/g, c => ({
@@ -1983,8 +2267,9 @@ $('confirmModal').addEventListener('click', e => {
   if(e.target === $('confirmModal')) closeConfirm(false);
 });
 document.addEventListener('keydown', e => {
-  if(e.key === 'Escape' && $('confirmModal').classList.contains('show')){
-    closeConfirm(false);
+  if(e.key === 'Escape'){
+    if($('confirmModal').classList.contains('show')) closeConfirm(false);
+    else if($('addressModal').classList.contains('show')) closeAddressModal();
   }
 });
 
@@ -2525,6 +2810,7 @@ function render(d){
   $('buySummary').textContent = ts.length ? `${buyOn} / ${ts.length} 已开启` : '暂无目标';
   $('buyProgressFill').style.width = ts.length ? `${Math.round((buyOn / ts.length) * 100)}%` : '0%';
   $('watchLog').innerHTML = fmtLogHtml(w.log || []);
+  renderAddress(d.address);
 
   // Targets table
   $('targetTag').textContent = delistedCount > 0
@@ -2659,7 +2945,11 @@ async function handleBuyGoods(btn, id, name, costTxt){
   const ok = await confirmModal({
     title: `确认兑换「${name}」`,
     subtitle: `需要消耗 ${costTxt}，下单后将立即生成实物订单。`,
-    items: ['下单操作不可撤销，请确认积分/云币与收货地址无误', '将直接调用官网兑换接口'],
+    items: [
+      addressConfirmLine(),
+      '下单操作不可撤销，请确认积分/云币与收货地址无误',
+      '将直接调用官网兑换接口'
+    ],
     confirmText: '立即兑换',
     tone: 'danger'
   });
@@ -2682,6 +2972,7 @@ async function handleToggleTargetBuy(el, id, name){
       title: `开启「${name}」自动购买`,
       subtitle: '监控发现该商品补货时将自动触发下单。',
       items: [
+        addressConfirmLine(),
         '商品一旦补货会立即调用下单接口',
         '直接扣除商品所需积分，生成实物订单不可撤销',
         '若此前兑换过该商品，本次开启会重新允许自动购买'
@@ -2700,6 +2991,259 @@ async function handleToggleTargetBuy(el, id, name){
     busy = false;
   }
 }
+
+function formatAddrBrief(addr){
+  if(!addr) return '';
+  const head = [addr.name, addr.phone].filter(Boolean).join(' ');
+  return [head, addr.fullAddress].filter(Boolean).join(' · ');
+}
+
+function addressConfirmLine(){
+  const a = lastAddress;
+  if(!a) return '收货地址：暂未获取到地址信息（建议先点击同步地址核对）';
+  if(a.err) return '收货地址：当前拉取失败，下单将实时读取官网地址（建议先同步核对）';
+  if(!a.selected) return '⚠ 警告：当前账号未在官网设置收货地址，自动购买与兑换将无法下单！';
+  const brief = formatAddrBrief(a.selected);
+  if(a.fallback) return `⚠ 原指定地址已失效，已回退至：${brief}`;
+  return `收货地址（${a.mode === 'configured' ? '已指定' : '官网默认'}）：${brief}`;
+}
+
+function renderAddress(addrData){
+  const a = addrData && typeof addrData === 'object' ? addrData : {items: [], count: 0, err: 'no_data'};
+  lastAddress = a;
+  const bar = $('addressPreviewBar');
+  const line = $('autobuyAddrLine');
+  const manageUrl = a.manage_url || 'https://www.crealitycloud.cn/shop-center/eshop';
+  const officialBtn = $('amOfficialLink');
+  if(officialBtn) officialBtn.href = manageUrl;
+
+  const pinSvg = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 10c0 7-9 13-9 13s-9-6-9-13a9 9 0 0 1 18 0z"/><circle cx="12" cy="10" r="3"/></svg>';
+  const count = Number(a.count) || 0;
+  const sel = a.selected || null;
+
+  if(a.err){
+    bar.className = 'addr-bar is-warn';
+    const errText = a.err === 'token'
+      ? '登录凭证已失效，无法读取收货地址'
+      : a.err === 'no_config'
+        ? '尚未配置登录凭证，无法读取收货地址'
+        : '收货地址暂时加载失败，请检查网络后同步';
+    bar.innerHTML = `
+      <div class="addr-bar-left">
+        <div class="addr-icon">${pinSvg}</div>
+        <div class="addr-main">
+          <div class="addr-head">
+            <span class="addr-label">自动购买 / 兑换收货地址</span>
+            <span class="pill warn"><span class="dot"></span>获取异常</span>
+          </div>
+          <div class="addr-note">${esc(errText)}</div>
+        </div>
+      </div>
+      <div class="addr-actions">
+        <button type="button" class="sm" data-action="sync-address">重试同步</button>
+        <a class="btn-link" href="${esc(manageUrl)}" target="_blank" rel="noopener noreferrer">官网管理地址 ↗</a>
+      </div>`;
+    if(line){
+      line.innerHTML = '<span class="autobuy-addr-text is-warn">收货地址：暂未获取到（可尝试同步或前往官网查看）</span><button type="button" class="link-btn" data-action="sync-address">同步</button>';
+    }
+  } else if(!sel || count === 0){
+    bar.className = 'addr-bar is-empty';
+    bar.innerHTML = `
+      <div class="addr-bar-left">
+        <div class="addr-icon">${pinSvg}</div>
+        <div class="addr-main">
+          <div class="addr-head">
+            <span class="addr-label">自动购买 / 兑换收货地址</span>
+            <span class="pill bad"><span class="dot"></span>未设置地址</span>
+          </div>
+          <div class="addr-note">当前账号尚未在创想云官网设置收货地址，自动购买与手动兑换将无法下单。请先前往官网添加，完成后点击「同步地址」。</div>
+        </div>
+      </div>
+      <div class="addr-actions">
+        <a class="btn-link primary" href="${esc(manageUrl)}" target="_blank" rel="noopener noreferrer">前往官网设置地址 ↗</a>
+        <button type="button" class="sm" data-action="sync-address">同步地址</button>
+      </div>`;
+    if(line){
+      line.innerHTML = `<span class="autobuy-addr-text is-empty">收货地址：未设置（自动购买无法下单）</span><a class="link-btn" href="${esc(manageUrl)}" target="_blank" rel="noopener noreferrer">官网添加 ↗</a>`;
+    }
+  } else {
+    const isFallback = !!a.fallback;
+    const isConfigured = a.mode === 'configured';
+    const pillClass = isFallback ? 'warn' : isConfigured ? 'info' : 'ok';
+    const pillText = isFallback
+      ? '原指定地址已失效 · 已回退'
+      : isConfigured
+        ? '已指定地址'
+        : (sel.isDefault ? '官网默认地址' : '官网首条地址');
+    bar.className = 'addr-bar' + (isFallback ? ' is-warn' : '');
+    const fallbackNote = isFallback
+      ? '<div class="addr-note">原配置的收货地址在官网中不存在，当前已自动回退使用上方地址；建议点击「切换地址」重新确认。</div>'
+      : '<div class="addr-note">如需新增、修改或删除收货地址，请前往创想云官网操作后点击「同步地址」。</div>';
+    bar.innerHTML = `
+      <div class="addr-bar-left">
+        <div class="addr-icon">${pinSvg}</div>
+        <div class="addr-main">
+          <div class="addr-head">
+            <span class="addr-label">自动购买 / 兑换收货地址</span>
+            <span class="pill ${pillClass}"><span class="dot"></span>${esc(pillText)}</span>
+            ${count > 1 ? `<span class="card-sub-tag">共 ${count} 个可用地址</span>` : ''}
+          </div>
+          <div class="addr-contact">
+            <span>${esc(sel.name || '未填写收件人')}</span>
+            ${sel.phone ? `<span class="addr-phone">${esc(sel.phone)}</span>` : ''}
+          </div>
+          <div class="addr-detail">${esc(sel.fullAddress || '—')}</div>
+          ${fallbackNote}
+        </div>
+      </div>
+      <div class="addr-actions">
+        <button type="button" class="sm primary" data-action="open-addr-modal">${count > 1 ? `切换地址 (${count})` : '查看 / 选择'}</button>
+        <button type="button" class="sm ghost" data-action="sync-address">同步地址</button>
+        <a class="btn-link" href="${esc(manageUrl)}" target="_blank" rel="noopener noreferrer">官网管理地址 ↗</a>
+      </div>`;
+    if(line){
+      const brief = formatAddrBrief(sel);
+      line.innerHTML = `<span class="autobuy-addr-text" title="${esc(brief)}">收货地址：<b>${esc(brief)}</b></span><button type="button" class="link-btn" data-action="open-addr-modal">${count > 1 ? '切换' : '查看'}</button>`;
+    }
+  }
+
+  if($('addressModal').classList.contains('show')){
+    renderAddressModalList();
+  }
+}
+
+function renderAddressModalList(){
+  const a = lastAddress || {};
+  const items = Array.isArray(a.items) ? a.items : [];
+  const listEl = $('amList');
+  const saveBtn = $('amSave');
+  const defAddr = items.find(x => x.isDefault) || items[0] || null;
+
+  if(a.err){
+    listEl.innerHTML = '<div class="empty-state" style="padding:20px 12px">当前无法读取官网收货地址列表，请点击左下角「同步官网地址」重试。</div>';
+    saveBtn.disabled = true;
+    return;
+  }
+  if(!items.length){
+    listEl.innerHTML = '<div class="empty-state" style="padding:20px 12px">当前账号在创想云官网还没有收货地址。<br>请点击左下角「前往官网设置地址 ↗」添加后，再点击「同步官网地址」。</div>';
+    saveBtn.disabled = true;
+    return;
+  }
+  saveBtn.disabled = addrBusy;
+  const followSelected = addrModalSelectedId === '';
+  const followDesc = defAddr
+    ? `当前自动使用：${formatAddrBrief(defAddr)}`
+    : '跟随创想云官网默认地址';
+
+  const cards = [
+    `<button type="button" class="addr-option${followSelected ? ' selected' : ''}" data-addr-id="">
+      <span class="addr-radio"></span>
+      <span class="addr-option-body">
+        <span class="addr-option-top"><span>自动跟随官网默认地址（推荐）</span><span class="pill ok">自动同步</span></span>
+        <span class="addr-option-desc">${esc(followDesc)}</span>
+      </span>
+    </button>`
+  ];
+
+  items.forEach(item => {
+    const isSel = addrModalSelectedId === item.id;
+    cards.push(
+      `<button type="button" class="addr-option${isSel ? ' selected' : ''}" data-addr-id="${esc(item.id)}">
+        <span class="addr-radio"></span>
+        <span class="addr-option-body">
+          <span class="addr-option-top">
+            <span>${esc(item.name || '未填写收件人')}</span>
+            ${item.phone ? `<span class="addr-phone">${esc(item.phone)}</span>` : ''}
+            ${item.isDefault ? '<span class="pill ok">官网默认</span>' : ''}
+          </span>
+          <span class="addr-option-desc">${esc(item.fullAddress || '—')}</span>
+        </span>
+      </button>`
+    );
+  });
+  listEl.innerHTML = cards.join('');
+}
+
+function openAddressModal(){
+  const a = lastAddress || {};
+  const items = Array.isArray(a.items) ? a.items : [];
+  const cfgId = String(a.configured_id || '');
+  addrModalSelectedId = items.some(x => x.id === cfgId) ? cfgId : '';
+  const manageUrl = a.manage_url || 'https://www.crealitycloud.cn/shop-center/eshop';
+  $('amOfficialLink').href = manageUrl;
+  renderAddressModalList();
+  $('addressModal').classList.add('show');
+  $('amSave').focus();
+}
+
+function closeAddressModal(){
+  const m = $('addressModal');
+  if(m.classList.contains('show')) m.classList.remove('show');
+}
+
+async function handleRefreshAddresses(btn){
+  if(addrBusy) return;
+  addrBusy = true;
+  const syncBtn = $('amSync');
+  const origText = btn ? btn.textContent : '';
+  if(btn){ btn.disabled = true; btn.textContent = '同步中…'; }
+  if(syncBtn && syncBtn !== btn){ syncBtn.disabled = true; syncBtn.textContent = '同步中…'; }
+  try{
+    const r = await act('refresh_addresses');
+    if(r.address) renderAddress(r.address);
+  }catch(e){
+    toast('同步地址失败：' + e.message, 'err');
+  }finally{
+    if(btn){ btn.disabled = false; btn.textContent = origText; }
+    if(syncBtn && syncBtn !== btn){ syncBtn.disabled = false; syncBtn.textContent = '同步官网地址'; }
+    addrBusy = false;
+    if($('addressModal').classList.contains('show')) renderAddressModalList();
+  }
+}
+
+async function handleSaveAddressSelection(){
+  if(addrBusy) return;
+  addrBusy = true;
+  const saveBtn = $('amSave');
+  saveBtn.disabled = true;
+  saveBtn.textContent = '保存中…';
+  try{
+    const r = await act('set_buy_address', {address_id: addrModalSelectedId});
+    if(r.address) renderAddress(r.address);
+    if(r.ok) closeAddressModal();
+  }catch(e){
+    toast('保存地址失败：' + e.message, 'err');
+  }finally{
+    saveBtn.disabled = false;
+    saveBtn.textContent = '保存选择';
+    addrBusy = false;
+  }
+}
+
+$('addressPreviewBar').addEventListener('click', e => {
+  const btn = e.target.closest('[data-action]');
+  if(!btn) return;
+  if(btn.dataset.action === 'open-addr-modal') openAddressModal();
+  else if(btn.dataset.action === 'sync-address') handleRefreshAddresses(btn);
+});
+$('autobuyAddrLine').addEventListener('click', e => {
+  const btn = e.target.closest('[data-action]');
+  if(!btn) return;
+  if(btn.dataset.action === 'open-addr-modal') openAddressModal();
+  else if(btn.dataset.action === 'sync-address') handleRefreshAddresses(btn);
+});
+$('amList').addEventListener('click', e => {
+  const opt = e.target.closest('[data-addr-id]');
+  if(!opt) return;
+  addrModalSelectedId = opt.dataset.addrId || '';
+  renderAddressModalList();
+});
+$('amSync').onclick = () => handleRefreshAddresses($('amSync'));
+$('amCancel').onclick = closeAddressModal;
+$('amSave').onclick = handleSaveAddressSelection;
+$('addressModal').addEventListener('click', e => {
+  if(e.target === $('addressModal')) closeAddressModal();
+});
 
 async function handleAddTarget(btn, id){
   if(busy) return;
@@ -2895,6 +3439,7 @@ $('btnBuyAllOn').onclick = async () => {
     title: `开启全部 ${ts.length} 个商品的自动购买`,
     subtitle: '监控列表中任意商品补货都将立即下单。',
     items: [
+      addressConfirmLine(),
       '直接扣除所需积分/云币，订单生成后不可撤销',
       '已兑换过的商品也会同步恢复自动购买资格'
     ],

@@ -398,6 +398,74 @@ def lottery_cached():
     return cached("lottery", 300, loader)
 
 
+def official_address_url(cfg=None):
+    """返回创想云官网收货地址管理页 URL；无有效数字 UID 时兜底商城首页。"""
+    uid = str((cfg or {}).get("model_user_id") or "").strip()
+    if uid.isdigit():
+        return "%s/user-center/%s/address-management" % (cc.HOST, uid)
+    return "%s/shop-center/eshop" % cc.HOST
+
+
+def normalize_address(a):
+    """把官网 userAddressList 条目规范化为安全的面板展示结构。"""
+    if not isinstance(a, dict):
+        return None
+    aid = str(a.get("id") or "").strip()
+    if not aid:
+        return None
+    return {
+        "id": aid,
+        "name": str(a.get("name") or "").strip(),
+        "phone": wg.format_address_phone(a),
+        "phoneNumber": str(a.get("phoneNumber") or a.get("phone") or "").strip(),
+        "phoneAreaCode": str(a.get("phoneAreaCode") or "").strip(),
+        "country": str(a.get("country") or "").strip(),
+        "province": str(a.get("province") or "").strip(),
+        "city": str(a.get("city") or "").strip(),
+        "area": str(a.get("area") or a.get("district") or "").strip(),
+        "detail": str(a.get("detail") or a.get("address") or "").strip(),
+        "fullAddress": wg.format_address_text(a),
+        "isDefault": a.get("isDefault") == wg.ADDR_DEFAULT_VALUE,
+    }
+
+
+def addresses_cached():
+    def loader():
+        cfg = cfg_or_none()
+        if not cfg:
+            return {"raw": [], "items": [], "err": "no_config"}
+        raw_list, err = wg.fetch_addresses(cfg, caller=quiet_call)
+        items = [x for x in (normalize_address(a) for a in raw_list) if x]
+        return {"raw": raw_list, "items": items, "err": err}
+    return cached("addresses", CACHE_TTL, loader)
+
+
+def build_address_summary(wcfg, addr_pack, cfg=None):
+    """结合 goods_watch.json 的 address_id 组装面板地址预览与可选列表。"""
+    pack = addr_pack if isinstance(addr_pack, dict) else {}
+    raw_list = pack.get("raw") or []
+    norm_items = pack.get("items") or []
+    err = pack.get("err")
+    want = str((wcfg or {}).get("address_id") or "").strip()
+    selected_raw, meta = wg.select_buy_address(raw_list, want)
+    selected_norm = None
+    if selected_raw:
+        sid = str(selected_raw.get("id") or "").strip()
+        selected_norm = next((item for item in norm_items if item.get("id") == sid), None)
+        if selected_norm is None:
+            selected_norm = normalize_address(selected_raw)
+    return {
+        "configured_id": meta["configured_id"],
+        "mode": meta["mode"],
+        "fallback": meta["fallback"],
+        "selected": selected_norm,
+        "items": norm_items,
+        "count": len(norm_items),
+        "err": err,
+        "manage_url": official_address_url(cfg),
+    }
+
+
 def read_watch_cfg():
     if not os.path.exists(WATCH_CFG_PATH):
         fallback = wg.ensure_watch_cfg(WATCH_CFG_PATH, wg.WATCH_CFG_EXAMPLE)
@@ -513,6 +581,7 @@ def build_targets(wcfg, items, goods_err=None):
 
 
 def build_overview():
+    cfg = cfg_or_none()
     wcfg = read_watch_cfg()
     wstate = watch_state()
     tasks = get_tasks()
@@ -520,6 +589,7 @@ def build_overview():
     sign = sign_cached()
     acct = account_cached()
     lottery_pack = lottery_cached()
+    addr_pack = addresses_cached()
     items = goods_pack.get("items") or []
     targets = build_targets(wcfg, items, goods_err=goods_pack.get("err"))
 
@@ -538,6 +608,7 @@ def build_overview():
             "log": read_tail(cc.LOG_PATH, 8),
         }),
         "account": acct,
+        "address": build_address_summary(wcfg, addr_pack, cfg),
         "lottery": lottery_pack,
         "watch": {
             "auto_buy_on": len([t for t in targets if t.get("auto_buy")]),
@@ -858,9 +929,14 @@ def do_buy(gid):
                 "msg": "%s不足：需 %s，当前余额 %s，未下单" % (cur_name, cost_label(cost, cur_key), bal)}
 
     wcfg = read_watch_cfg()
-    addr = wg.resolve_buy_address(cfg, wcfg)
+    raw_addrs, addr_err = wg.fetch_addresses(cfg, caller=quiet_call)
+    if addr_err == "token":
+        return {"ok": False, "msg": "登录凭证已失效，请更新 config.json"}
+    if addr_err:
+        return {"ok": False, "msg": "获取收货地址失败，请稍后重试"}
+    addr, _ = wg.select_buy_address(raw_addrs, wcfg.get("address_id") or "")
     if not addr or not addr.get("id"):
-        return {"ok": False, "msg": "账号无收货地址，未下单"}
+        return {"ok": False, "msg": "账号无收货地址，请先前往创想云官网添加后再下单"}
 
     # address 必须传完整地址对象（与官网前端一致），只传 id 会返回 Invalid Parameter
     r = quiet_call(cfg, wg.BUY_API, {"id": gid, "address": addr, "remark": "", "buyNum": 1})
@@ -871,6 +947,66 @@ def do_buy(gid):
         wg.notify("创想云兑换成功", "%s 已下单，扣除 %s" % (g.get("name"), cost_label(cost, cur_key)), "")
         return {"ok": True, "msg": "兑换成功：%s（已扣 %s）" % (g.get("name"), cost_label(cost, cur_key))}
     return {"ok": False, "msg": "下单未成功（code=%s, msg=%s）" % (r.get("code"), r.get("msg"))}
+
+
+def do_set_buy_address(address_id=""):
+    """切换本地自动购买与手动兑换使用的收货地址（空串表示跟随官网默认地址）。"""
+    cfg = cfg_or_none()
+    aid = str(address_id or "").strip()
+    if not aid:
+        wcfg = read_watch_cfg()
+        wcfg["address_id"] = ""
+        write_watch_cfg(wcfg)
+        summary = build_address_summary(wcfg, addresses_cached(), cfg)
+        return {
+            "ok": True,
+            "address_id": "",
+            "address": summary,
+            "msg": "已切换为自动跟随创想云官网默认地址",
+        }
+
+    pack = addresses_cached()
+    matched = next((item for item in (pack.get("items") or []) if item.get("id") == aid), None)
+    if matched is None:
+        _cache.pop("addresses", None)
+        pack = addresses_cached()
+        matched = next((item for item in (pack.get("items") or []) if item.get("id") == aid), None)
+
+    if pack.get("err"):
+        return {"ok": False, "msg": "无法校验收货地址，请检查网络或登录状态"}
+    if matched is None:
+        return {"ok": False, "msg": "未在当前账号中找到该收货地址，请先点击同步地址"}
+
+    wcfg = read_watch_cfg()
+    wcfg["address_id"] = aid
+    write_watch_cfg(wcfg)
+    summary = build_address_summary(wcfg, pack, cfg)
+    return {
+        "ok": True,
+        "address_id": aid,
+        "address": summary,
+        "msg": "已切换自动购买与兑换收货地址：%s" % (matched.get("name") or aid),
+    }
+
+
+def do_refresh_addresses():
+    """强制清缓存并重新同步创想云官网收货地址列表。"""
+    _cache.pop("addresses", None)
+    cfg = cfg_or_none()
+    pack = addresses_cached()
+    summary = build_address_summary(read_watch_cfg(), pack, cfg)
+    err = pack.get("err")
+    if err == "token":
+        return {"ok": False, "address": summary, "msg": "登录凭证已失效，请重新登录"}
+    if err:
+        return {"ok": False, "address": summary, "msg": "同步收货地址失败，请稍后重试"}
+    count = summary.get("count") or 0
+    msg = (
+        "已同步创想云收货地址（共 %d 条）" % count
+        if count > 0
+        else "已同步，当前账号尚未在官网设置收货地址"
+    )
+    return {"ok": True, "address": summary, "msg": msg}
 
 
 def do_set_schedule(hhmm):
@@ -1400,6 +1536,10 @@ class Handler(BaseHTTPRequestHandler):
                 return self._json(do_set_schedule(payload.get("time")))
             if action == "buy_goods":
                 return self._json(do_buy(payload.get("id")))
+            if action == "set_buy_address":
+                return self._json(do_set_buy_address(payload.get("address_id", "")))
+            if action == "refresh_addresses":
+                return self._json(do_refresh_addresses())
             if action == "refresh":
                 _cache.clear()
                 return self._json({"ok": True, "msg": "已刷新"})
