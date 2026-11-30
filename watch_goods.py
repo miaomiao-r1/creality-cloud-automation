@@ -20,6 +20,9 @@
     buy_cooldown           单商品下单失败后的冷却秒（默认 300）
     buy_daily_limit        单商品每日自动下单尝试上限（默认 10，0 为不限）
     stop_buy_after_success 已废弃：改为按商品处理——某商品兑换成功后仅该商品停买
+通知设置（goods_watch.json）：
+    notify_enabled         通知总开关（默认 true，关闭后跳过到货/下架/兑换/异常暂停桌面通知）
+    use_popup              是否同时弹右下角置顶浮窗（默认 true）
 仅依赖 Python 标准库。
 """
 
@@ -50,6 +53,7 @@ DEFAULT_WATCH_CFG = {
     "auto_buy": False,
     "buy_cooldown": 300,
     "buy_daily_limit": 10,
+    "notify_enabled": True,
     "use_popup": True,
     "notify_cooldown": 600,
     "address_id": "",
@@ -284,6 +288,24 @@ def notify(title, body, url=""):
         return False
 
 
+def is_notify_enabled(wcfg):
+    """通知总开关：默认开启（老配置缺少 notify_enabled 字段时视为 True）。"""
+    if not isinstance(wcfg, dict):
+        return True
+    val = wcfg.get("notify_enabled")
+    return True if val is None else bool(val)
+
+
+def send_notify(wcfg, title, body, url=""):
+    """受 notify_enabled 控制的统一通知入口，并同步 use_popup 配置。"""
+    global USE_POPUP
+    if not is_notify_enabled(wcfg):
+        return False
+    if isinstance(wcfg, dict) and "use_popup" in wcfg:
+        USE_POPUP = bool(wcfg.get("use_popup", True))
+    return notify(title, body, url)
+
+
 # ---------------- 数据获取 ----------------
 
 def _fmt_ts(ts):
@@ -513,7 +535,10 @@ def check_once(cfg, wcfg, state):
     goods, err = fetch_goods(cfg, targets)
     if err == "token":
         log("登录凭证失效（code=4），请更新 config.json 的 model_token")
-        notify("创想云监控已停止", "登录凭证已失效，请更新 config.json 中的 model_token")
+        if is_notify_enabled(wcfg):
+            send_notify(wcfg, "创想云监控已停止", "登录凭证已失效，请更新 config.json 中的 model_token", "")
+        else:
+            log("通知已关闭，跳过凭证失效系统通知")
         return "token"
     if err == "network":
         log("接口请求失败（网络异常/HTTP 5xx/429），本轮计入连续失败")
@@ -546,9 +571,12 @@ def check_once(cfg, wcfg, state):
                 detected_at = int(st.get("delisted_at") or now_ts)
                 ts_text = _fmt_ts(detected_at)
                 log("⚠ 检测到商品已下架：%s（%s，监测时间 %s）" % (name, gid, ts_text))
-                notify("创想云商品下架提醒",
-                       "%s 已被官方下架（监测时间：%s）" % (name, ts_text),
-                       wcfg.get("open_url", ""))
+                if is_notify_enabled(wcfg):
+                    send_notify(wcfg, "创想云商品下架提醒",
+                                "%s 已被官方下架（监测时间：%s）" % (name, ts_text),
+                                wcfg.get("open_url", ""))
+                else:
+                    log("通知已关闭，跳过下架系统通知：%s" % name)
                 st["delisted_notified_at"] = now_ts
                 changed = True
             continue
@@ -575,16 +603,19 @@ def check_once(cfg, wcfg, state):
             st["in_stock"] = True
             changed = True
             log("★ 检测到到货：%s，剩余 %s，需 %s 积分" % (name, remain, g.get("kwBeans")))
-            cooldown = int(wcfg.get("notify_cooldown", 600))
-            quiet = time.time() - int(st.get("notified_at") or 0) < cooldown
-            if quiet:
-                log("距上次提醒 %d 秒，处于 %d 秒冷却期内，本轮不弹窗"
-                    % (int(time.time() - int(st.get("notified_at") or 0)), cooldown))
+            if not is_notify_enabled(wcfg):
+                log("通知已关闭，跳过到货系统通知：%s" % name)
             else:
-                notify("创想云到货提醒",
-                       "%s 已补货，剩余 %s 件，需 %s 积分" % (name, remain, g.get("kwBeans")),
-                       wcfg.get("open_url", ""))
-                st["notified_at"] = int(time.time())
+                cooldown = int(wcfg.get("notify_cooldown", 600))
+                quiet = time.time() - int(st.get("notified_at") or 0) < cooldown
+                if quiet:
+                    log("距上次提醒 %d 秒，处于 %d 秒冷却期内，本轮不弹窗"
+                        % (int(time.time() - int(st.get("notified_at") or 0)), cooldown))
+                else:
+                    send_notify(wcfg, "创想云到货提醒",
+                                "%s 已补货，剩余 %s 件，需 %s 积分" % (name, remain, g.get("kwBeans")),
+                                wcfg.get("open_url", ""))
+                    st["notified_at"] = int(time.time())
 
         if target_auto_buy(wcfg, t, state) and not st.get("bought"):
             today = time.strftime("%Y-%m-%d")
@@ -615,8 +646,11 @@ def check_once(cfg, wcfg, state):
             if r.get("code") == 0:
                 st["bought"] = True
                 log("自动下单成功：%s（该商品自动购买已停止，其他商品不受影响）" % name)
-                notify("创想云自动兑换成功",
-                       "%s 已下单，扣除 %s 积分；该商品自动购买已停止" % (name, g.get("kwBeans")), "")
+                if is_notify_enabled(wcfg):
+                    send_notify(wcfg, "创想云自动兑换成功",
+                                "%s 已下单，扣除 %s 积分；该商品自动购买已停止" % (name, g.get("kwBeans")), "")
+                else:
+                    log("通知已关闭，跳过自动兑换成功系统通知：%s" % name)
             else:
                 log("自动下单未成功：%s（%d 秒冷却后再试）" % (r.get("msg"), cooldown))
 
@@ -685,8 +719,11 @@ def run_scheduled_cycle(cfg, wcfg, state):
         entered, pause = note_failure(state, wcfg)
         if entered:
             log("连续失败 %d 次，进入 %d 分钟退避暂停" % (MAX_FAILURES, pause))
-            notify("创想云监控已暂停",
-                   "连续 %d 次请求失败，暂停 %d 分钟后自动恢复" % (MAX_FAILURES, pause), "")
+            if is_notify_enabled(wcfg):
+                send_notify(wcfg, "创想云监控已暂停",
+                            "连续 %d 次请求失败，暂停 %d 分钟后自动恢复" % (MAX_FAILURES, pause), "")
+            else:
+                log("通知已关闭，跳过退避暂停系统通知")
     save_state(state)
     return status
 
@@ -698,15 +735,22 @@ def main():
     except SystemExit:
         if sys.stdout is None:
             log("未检测到有效的 config.json，监控已退出")
-            notify("创想云监控未启动",
-                   "未检测到有效的 config.json，请先启动 Web 控制台完成登录或参考 config.example.json 配置",
-                   "")
+            try:
+                wcfg_err = load_watch_cfg()
+            except Exception:
+                wcfg_err = {}
+            send_notify(wcfg_err, "创想云监控未启动",
+                        "未检测到有效的 config.json，请先启动 Web 控制台完成登录或参考 config.example.json 配置",
+                        "")
         raise
     wcfg = load_watch_cfg()
     USE_POPUP = bool(wcfg.get("use_popup", True))
 
     if "--test-toast" in sys.argv:
-        log("测试通知…")
+        if not is_notify_enabled(wcfg):
+            log("提示：当前配置已关闭通知（notify_enabled=false），仍执行手动命令行测试通知…")
+        else:
+            log("测试通知…")
         notify("创想云监控", "这是一条测试通知，看到说明系统通知正常", wcfg.get("open_url", ""))
         return
 
@@ -731,6 +775,8 @@ def main():
            int(wcfg.get("quiet_start", 0)), int(wcfg.get("quiet_end", 7)),
            len(enabled_targets(wcfg, state)), len(targets)))
     while True:
+        wcfg = load_watch_cfg()
+        USE_POPUP = bool(wcfg.get("use_popup", True))
         status = run_scheduled_cycle(cfg, wcfg, state)
         if status == "token":
             return

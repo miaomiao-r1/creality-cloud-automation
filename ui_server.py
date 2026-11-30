@@ -547,6 +547,7 @@ def build_overview():
             "poll_interval": wcfg.get("poll_interval", 180),
             "next_check": int(wstate.get(wg.NEXT_CHECK_KEY) or 0),
             "backoff_remain": wg.backoff_remaining(wstate),
+            "notify_enabled": wg.is_notify_enabled(wcfg),
             "use_popup": bool(wcfg.get("use_popup", True)),
             "notify_cooldown": wcfg.get("notify_cooldown", 600),
             "lastRun": tasks["watch"].get("last"),
@@ -813,9 +814,25 @@ def do_remove_target(gid):
     return {"ok": True, "msg": "已移出监控"}
 
 
+def do_toggle_notify(value):
+    """开启或关闭桌面通知总开关（持久化到 goods_watch.json）。"""
+    if not isinstance(value, bool):
+        return {"ok": False, "msg": "通知开关参数必须为布尔值"}
+    wcfg = read_watch_cfg()
+    wcfg["notify_enabled"] = value
+    write_watch_cfg(wcfg)
+    return {
+        "ok": True,
+        "notify_enabled": value,
+        "msg": "系统通知已%s" % ("开启" if value else "关闭"),
+    }
+
+
 def do_test_notify():
     wcfg = read_watch_cfg()
-    wg.notify("创想云监控 · 测试", "如果你看到这条，通知通道正常", wcfg.get("open_url", ""))
+    if not wg.is_notify_enabled(wcfg):
+        return {"ok": False, "msg": "系统通知已关闭，请先开启通知后再测试"}
+    wg.send_notify(wcfg, "创想云监控 · 测试", "如果你看到这条，通知通道正常", wcfg.get("open_url", ""))
     return {"ok": True, "msg": "已发送测试通知"}
 
 
@@ -868,7 +885,7 @@ def do_buy(gid):
         g.get("name"), cost_label(cost, cur_key), cur_name,
         json.dumps(r, ensure_ascii=False)[:200]))
     if r.get("code") == 0:
-        wg.notify("创想云兑换成功", "%s 已下单，扣除 %s" % (g.get("name"), cost_label(cost, cur_key)), "")
+        wg.send_notify(wcfg, "创想云兑换成功", "%s 已下单，扣除 %s" % (g.get("name"), cost_label(cost, cur_key)), "")
         return {"ok": True, "msg": "兑换成功：%s（已扣 %s）" % (g.get("name"), cost_label(cost, cur_key))}
     return {"ok": False, "msg": "下单未成功（code=%s, msg=%s）" % (r.get("code"), r.get("msg"))}
 
@@ -1392,6 +1409,8 @@ class Handler(BaseHTTPRequestHandler):
                 return self._json(do_add_target(payload.get("id")))
             if action == "remove_target":
                 return self._json(do_remove_target(payload.get("id")))
+            if action == "toggle_notify":
+                return self._json(do_toggle_notify(payload.get("value")))
             if action == "test_notify":
                 return self._json(do_test_notify())
             if action == "shutdown":

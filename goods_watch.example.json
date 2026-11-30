@@ -8,6 +8,7 @@
   "auto_buy": false,
   "buy_cooldown": 300,
   "buy_daily_limit": 10,
+  "notify_enabled": true,
   "use_popup": true,
   "notify_cooldown": 600,
   "address_id": "",
