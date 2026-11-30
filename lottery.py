@@ -16,6 +16,18 @@ TIMES_API = "/api/rest/lottery/tLottery/getMyLotteryTimes"
 PRIZES_API = "/api/rest/lottery/tLottery/myPrize"
 
 CHECKIN_LOTTERY_TYPE = 6
+# 助力券使用成功后获得的「助力抽奖」活动（官网 boost-sign-in?activeChannel=5），
+# 与签到抽奖（lotteryType=6）是两个独立活动，次数、奖池、奖品记录互不通用。
+BOOST_LOTTERY_TYPE = 5
+
+SOURCE_CHECKIN = "checkin"
+SOURCE_BOOST = "boost"
+DEFAULT_SOURCE = SOURCE_CHECKIN
+LOTTERY_SOURCES = {
+    SOURCE_CHECKIN: CHECKIN_LOTTERY_TYPE,
+    SOURCE_BOOST: BOOST_LOTTERY_TYPE,
+}
+SOURCE_LABELS = {SOURCE_CHECKIN: "签到福利抽奖", SOURCE_BOOST: "助力抽奖"}
 # 官方 H5 请求封装在未设置 lotteryChannel cookie 时使用数值 1。
 LOTTERY_ACTION_HEADERS = {"__LOTTERY_CH_": "1"}
 MAX_BATCH_COUNT = 100
@@ -59,6 +71,29 @@ def validate_count(value):
     if count > MAX_BATCH_COUNT:
         raise LotteryError("单次批量最多抽取 %d 次" % MAX_BATCH_COUNT, "invalid_count")
     return count
+
+
+def validate_source(value):
+    """校验抽奖次数来源（签到 / 助力），空值默认为签到。"""
+    if value is None or value == "":
+        return DEFAULT_SOURCE
+    if isinstance(value, bool) or not isinstance(value, str):
+        raise LotteryError("不支持的抽奖来源", "invalid_source")
+    source = value.strip().lower()
+    if source in LOTTERY_SOURCES:
+        return source
+    raise LotteryError("不支持的抽奖来源", "invalid_source")
+
+
+def lottery_type_for_source(value):
+    return LOTTERY_SOURCES[validate_source(value)]
+
+
+def _source_for_type(lottery_type):
+    for source, type_id in LOTTERY_SOURCES.items():
+        if type_id == lottery_type:
+            return source
+    return DEFAULT_SOURCE
 
 
 def validate_speed_mode(value):
@@ -115,12 +150,13 @@ def _raise_for_error(response):
     raise LotteryError(message, kind)
 
 
-def _activity(cfg, call):
-    response = call(cfg, ACTIVITY_API, {"lotteryType": CHECKIN_LOTTERY_TYPE, "site": ""}, method="GET")
+def _activity(cfg, call, lottery_type=CHECKIN_LOTTERY_TYPE):
+    response = call(cfg, ACTIVITY_API, {"lotteryType": lottery_type, "site": ""}, method="GET")
     _raise_for_error(response)
     result = response.get("result")
     if not isinstance(result, dict) or result.get("id") is None:
-        raise LotteryError("未获取到当前签到抽奖活动", "data")
+        label = SOURCE_LABELS[_source_for_type(lottery_type)]
+        raise LotteryError("未获取到当前%s活动" % label, "data")
     return result
 
 
@@ -164,11 +200,12 @@ def normalize_prize(prize):
     }
 
 
-def _overview_activity(activity):
+def _overview_activity(activity, source=DEFAULT_SOURCE):
     activity_id = activity.get("id")
     return {
         "id": activity_id,
-        "name": activity.get("lotteryName") or "签到福利抽奖",
+        "source": source,
+        "name": activity.get("lotteryName") or SOURCE_LABELS[source],
         "active": activity.get("endState") == ACTIVITY_DOING,
         "end_state": activity.get("endState"),
         "pool": [normalize_pool_award(award) for award in (activity.get("lotteryAwards") or [])],
@@ -178,17 +215,21 @@ def _overview_activity(activity):
     }
 
 
-def load_overview(cfg, call):
-    """读取活动、剩余次数、奖池与奖品记录；不调用任何抽奖动作接口。"""
+def load_overview(cfg, call, source=DEFAULT_SOURCE):
+    """读取活动、剩余次数、奖池与奖品记录；不调用任何抽奖动作接口。
+
+    source 指定抽奖次数来源：签到（lotteryType=6）或助力（lotteryType=5），两者互相独立。
+    """
+    source = validate_source(source)
     try:
-        activity = _activity(cfg, call)
+        activity = _activity(cfg, call, LOTTERY_SOURCES[source])
     except LotteryError as exc:
         return {
-            "error": exc.kind, "msg": str(exc), "times": None,
+            "error": exc.kind, "msg": str(exc), "times": None, "source": source,
             "pool": [], "prizes": [], "active": False,
         }
 
-    result = _overview_activity(activity)
+    result = _overview_activity(activity, source)
     result.update({"error": None, "msg": "", "times": None, "prizes": []})
     try:
         result["times"] = _remaining(cfg, call, activity.get("id"))
@@ -226,16 +267,21 @@ def _emit(progress, state):
 def run_batch(
     cfg, call, count, progress=None, should_stop=None,
     sleep=time.sleep, speed_mode=DEFAULT_SPEED_MODE, rand=random.uniform,
+    lottery_type=CHECKIN_LOTTERY_TYPE,
 ):
-    """在用户确认后连续抽取；任何异常都停止，绝不自动重试抽奖请求。"""
+    """在用户确认后连续抽取；任何异常都停止，绝不自动重试抽奖请求。
+
+    lottery_type 决定消耗哪一类抽奖次数（签到 6 / 助力 5），默认保持签到抽奖。
+    """
     count = validate_count(count)
     speed_mode = validate_speed_mode(speed_mode)
-    activity = _activity(cfg, call)
+    source = _source_for_type(lottery_type)
+    activity = _activity(cfg, call, lottery_type)
     if activity.get("endState") != ACTIVITY_DOING:
-        raise LotteryError("当前签到抽奖活动已结束", "ended")
+        raise LotteryError("当前%s活动已结束" % SOURCE_LABELS[source], "ended")
 
     activity_id = activity.get("id")
-    activity_name = activity.get("lotteryName") or "签到福利抽奖"
+    activity_name = activity.get("lotteryName") or SOURCE_LABELS[source]
     remaining = _remaining(cfg, call, activity_id)
     if remaining <= 0:
         raise LotteryError("当前没有可用抽奖次数", "no_times")
@@ -335,6 +381,7 @@ def run_batch(
         "results": results,
         "remaining": final_remaining,
         "activity_name": activity_name,
+        "source": source,
         "stopped": stopped,
         "speed_mode": speed_mode,
         "error": str(failure) if failure else None,
