@@ -432,6 +432,7 @@
   .kpi.gold{--kpi-accent:var(--gold); --kpi-glow:rgba(251, 191, 36, .16)}
   .kpi.lottery{--kpi-accent:#c084fc; --kpi-glow:rgba(192, 132, 252, .16)}
   .kpi.dim{--kpi-accent:var(--dim); --kpi-glow:rgba(94, 113, 141, .12)}
+  .kpi.bad{--kpi-accent:var(--bad); --kpi-glow:rgba(244, 63, 94, .18)}
 
   .kpi-head{display:flex; align-items:center; justify-content:space-between; gap:8px}
   .kpi-label{
@@ -872,6 +873,30 @@
   }
   .cost-tag.free{color:var(--ok-fg)}
   .cost-tag.coin{color:#7dd3fc}
+
+  .delisted-banner{
+    display:none;
+    align-items:center;
+    gap:10px;
+    margin-bottom:12px;
+    padding:10px 14px;
+    border-radius:var(--r-sm);
+    background:rgba(244, 63, 94, 0.10);
+    border:1px solid var(--bad-line);
+    color:#fecdd3;
+    font-size:12.5px;
+    line-height:1.5;
+  }
+  .delisted-banner.show{display:flex}
+  .delisted-banner svg{width:16px; height:16px; flex:0 0 auto; color:var(--bad-fg)}
+  .status-cell{display:flex; flex-direction:column; align-items:flex-start; gap:4px}
+  .delisted-time{
+    font-family:var(--font-mono);
+    font-size:11px;
+    color:var(--bad-fg);
+    white-space:nowrap;
+  }
+  tbody tr.is-delisted td{background:rgba(244, 63, 94, 0.045)}
 
   .empty-state{
     padding:34px 16px;
@@ -1731,6 +1756,7 @@
       <h2 class="card-title"><span class="accent-bar"></span>监控中的商品</h2>
       <span class="card-sub-tag" id="targetTag">0 个目标</span>
     </div>
+    <div class="delisted-banner" id="delistedBanner" role="alert"></div>
     <div class="table-wrap">
       <table>
         <thead>
@@ -1861,6 +1887,12 @@ function fmtTime(ts){
   return `${d.getMonth()+1}-${p(d.getDate())} ${p(d.getHours())}:${p(d.getMinutes())}`;
 }
 
+function fmtDateTime(ts){
+  if(!ts) return '—';
+  const d = new Date(ts * 1000), p = x => String(x).padStart(2, '0');
+  return `${d.getFullYear()}-${p(d.getMonth()+1)}-${p(d.getDate())} ${p(d.getHours())}:${p(d.getMinutes())}:${p(d.getSeconds())}`;
+}
+
 function fmtDuration(sec){
   sec = Math.max(0, Math.round(Number(sec) || 0));
   if(sec < 60) return `${sec} 秒`;
@@ -1873,8 +1905,8 @@ function fmtLogHtml(lines){
   return lines.map(raw => {
     let s = esc(raw);
     s = s.replace(/^(\[[^\]]+\])/, '<span class="log-ts">$1</span>');
-    if(/失败|异常|失效|错误|error/i.test(raw)){
-      s = s.replace(/(失败|异常|失效|错误)/g, '<span class="log-bad">$1</span>');
+    if(/失败|异常|失效|错误|已下架|下架|error/i.test(raw)){
+      s = s.replace(/(失败|异常|失效|错误|已下架|下架)/g, '<span class="log-bad">$1</span>');
     } else if(/成功|已签到|签到完成|兑换成功|有货/.test(raw)){
       s = s.replace(/(成功|已签到|签到完成|兑换成功|有货)/g, '<span class="log-ok">$1</span>');
     } else if(/跳过|退避|冷却|补货/.test(raw)){
@@ -2430,12 +2462,19 @@ function render(d){
   openUrl = w.open_url || openUrl;
   targetIds = new Set(ts.map(t => t.id));
   const inStock = ts.filter(t => t.in_stock).length;
+  const delistedCount = ts.filter(t => t.delisted).length;
   const kw = $('kpiWatch');
-  kw.className = 'kpi ' + (inStock ? 'ok' : ts.length ? 'info' : 'dim');
+  kw.className = 'kpi ' + (inStock ? 'ok' : delistedCount ? 'bad' : ts.length ? 'info' : 'dim');
   kw.querySelector('.kpi-value').textContent = `${ts.length} 件`;
-  kw.querySelector('.kpi-sub').innerHTML = inStock
-    ? `<span>实时监控中</span><span class="pill ok"><span class="dot"></span>${inStock} 件有货</span>`
-    : `<span>${ts.length ? '全部补货中' : '暂无监控目标'}</span>`;
+  if(inStock){
+    kw.querySelector('.kpi-sub').innerHTML = delistedCount
+      ? `<span class="pill ok"><span class="dot"></span>${inStock} 件有货</span><span class="pill bad"><span class="dot"></span>${delistedCount} 件已下架</span>`
+      : `<span>实时监控中</span><span class="pill ok"><span class="dot"></span>${inStock} 件有货</span>`;
+  } else if(delistedCount){
+    kw.querySelector('.kpi-sub').innerHTML = `<span class="pill bad"><span class="dot"></span>${delistedCount === ts.length ? `全部已下架（${delistedCount} 件）` : `${delistedCount} 件已下架`}</span>`;
+  } else {
+    kw.querySelector('.kpi-sub').innerHTML = `<span>${ts.length ? '全部补货中' : '暂无监控目标'}</span>`;
+  }
 
   // Sign panel
   $('signToday').innerHTML = s.error
@@ -2488,7 +2527,17 @@ function render(d){
   $('watchLog').innerHTML = fmtLogHtml(w.log || []);
 
   // Targets table
-  $('targetTag').textContent = `${ts.length} 个目标 · 有货 ${inStock}`;
+  $('targetTag').textContent = delistedCount > 0
+    ? `${ts.length} 个目标 · 有货 ${inStock} · 已下架 ${delistedCount}`
+    : `${ts.length} 个目标 · 有货 ${inStock}`;
+  const db = $('delistedBanner');
+  if(delistedCount > 0){
+    db.innerHTML = `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10"/><line x1="12" y1="8" x2="12" y2="12"/><line x1="12" y1="16" x2="12.01" y2="16"/></svg><span>监测到 <b>${delistedCount}</b> 件监控商品已被官方下架，可在下方状态栏查看监测时间或按需移出监控。</span>`;
+    db.classList.add('show');
+  } else {
+    db.innerHTML = '';
+    db.classList.remove('show');
+  }
   const tb = $('targetBody');
   if(!ts.length){
     tb.innerHTML = '<tr><td colspan="7" class="empty-state">还没有监控目标，在下方 <b>全站商品目录</b> 中点击「监控」即可添加</td></tr>';
@@ -2501,7 +2550,7 @@ function render(d){
       const switchTitle = t.auto_buy
         ? '点击关闭该商品的自动购买'
         : (t.bought ? '该商品已兑换过，点击重新开启' : '点击开启该商品的自动购买');
-      return `<tr>
+      return `<tr class="${t.delisted ? 'is-delisted' : ''}">
         <td>
           <div class="goods-cell">
             ${thumbHtml(t.pic, t.name, false)}
@@ -2511,7 +2560,12 @@ function render(d){
             </div>
           </div>
         </td>
-        <td><span class="pill ${esc(t.statusKind || 'off')}"><span class="dot"></span>${esc(t.statusText || '未知')}</span></td>
+        <td>
+          <div class="status-cell">
+            <span class="pill ${esc(t.statusKind || 'off')}"><span class="dot"></span>${esc(t.statusText || '未知')}</span>
+            ${t.delisted ? `<span class="delisted-time">下架时间 ${t.delistedAt ? esc(fmtDateTime(t.delistedAt)) : '刚刚'}</span>` : ''}
+          </div>
+        </td>
         <td>
           <div class="stock-meter">
             <span class="stock-num">${remain !== null ? remain : '—'} <span class="dim">/ ${total !== null ? total : '—'}</span></span>
