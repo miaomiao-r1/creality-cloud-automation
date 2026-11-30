@@ -15,6 +15,8 @@ TIMES_API = "/api/rest/lottery/tLottery/getMyLotteryTimes"
 PRIZES_API = "/api/rest/lottery/tLottery/myPrize"
 
 CHECKIN_LOTTERY_TYPE = 6
+# 官方 H5 请求封装在未设置 lotteryChannel cookie 时使用数值 1。
+LOTTERY_ACTION_HEADERS = {"__LOTTERY_CH_": "1"}
 MAX_BATCH_COUNT = 100
 DRAW_INTERVAL_SECONDS = 0.8
 
@@ -187,7 +189,10 @@ def run_batch(cfg, call, count, progress=None, should_stop=None, sleep=time.slee
     if count > remaining:
         raise LotteryError("当前仅剩 %d 次，不能启动 %d 次批量抽取" % (remaining, count), "no_times")
 
-    check_response = call(cfg, CHECK_API, {"id": activity_id}, method="GET")
+    check_response = call(
+        cfg, CHECK_API, {"id": activity_id}, method="GET",
+        extra_headers=LOTTERY_ACTION_HEADERS,
+    )
     _raise_for_error(check_response)
 
     results = []
@@ -204,7 +209,10 @@ def run_batch(cfg, call, count, progress=None, should_stop=None, sleep=time.slee
             stopped = True
             break
 
-        response = call(cfg, DRAW_API, {"id": activity_id}, method="GET")
+        response = call(
+            cfg, DRAW_API, {"id": activity_id}, method="GET",
+            extra_headers=LOTTERY_ACTION_HEADERS,
+        )
         try:
             _raise_for_error(response)
             raw = response.get("result")

@@ -32,8 +32,8 @@ class FakeApi:
         }
         self.calls = []
 
-    def __call__(self, cfg, path, payload=None, method="POST"):
-        self.calls.append((path, payload, method))
+    def __call__(self, cfg, path, payload=None, method="POST", extra_headers=None):
+        self.calls.append((path, payload, method, extra_headers))
         if path == lg.ACTIVITY_API:
             return {"code": 0, "result": self.activity}
         if path == lg.TIMES_API:
@@ -96,6 +96,8 @@ check("最终剩余次数已重新读取", result["remaining"] == 0)
 check("进度逐次更新", [item["completed"] for item in progress] == [0, 1, 2, 3])
 check("结果不包含兑换码", all("awardsCode" not in item for item in result["results"]))
 check("所有接口均为 GET", all(call[2] == "GET" for call in api.calls))
+check("资格检查携带官方渠道头", any(call[0] == lg.CHECK_API and call[3] == {"__LOTTERY_CH_": "1"} for call in api.calls))
+check("每次抽取携带官方渠道头", bool(draw_calls(api)) and all(call[3] == {"__LOTTERY_CH_": "1"} for call in draw_calls(api)))
 
 # 参数与可用次数校验：不得触发抽奖
 for value in (0, -1, 101, 1.5, True, "abc"):

@@ -89,7 +89,7 @@ def cfg_or_none():
         return None
 
 
-def quiet_call(cfg, path, payload=None, method="POST"):
+def quiet_call(cfg, path, payload=None, method="POST", extra_headers=None):
     """与 cc.call_api 行为一致，但不写 signin.log，避免面板查询污染签到日志"""
     import urllib.error
     import urllib.request
@@ -102,7 +102,10 @@ def quiet_call(cfg, path, payload=None, method="POST"):
             url += ("&" if "?" in url else "?") + query
     else:
         body = json.dumps(payload or {}, separators=(",", ":")).encode("utf-8")
-    req = urllib.request.Request(url, data=body, headers=cc.build_headers(cfg), method=method)
+    headers = cc.build_headers(cfg)
+    if extra_headers:
+        headers.update(extra_headers)
+    req = urllib.request.Request(url, data=body, headers=headers, method=method)
     try:
         with urllib.request.urlopen(req, timeout=15) as resp:
             raw = resp.read().decode("utf-8", "replace")
