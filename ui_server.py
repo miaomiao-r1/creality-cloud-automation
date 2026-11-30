@@ -31,6 +31,7 @@ sys.path.insert(0, BASE_DIR)
 import creality_checkin as cc          # noqa: E402
 import watch_goods as wg               # noqa: E402
 import lottery as lottery_engine        # noqa: E402
+import boost as boost_engine            # noqa: E402
 import auth_manager                     # noqa: E402
 
 PORT = 8765
@@ -390,13 +391,52 @@ def account_cached():
     return cached("account", 300, loader)
 
 
-def lottery_cached():
+LOTTERY_CACHE_KEYS = {
+    lottery_engine.SOURCE_CHECKIN: "lottery",
+    lottery_engine.SOURCE_BOOST: "lottery_boost",
+}
+
+
+def _empty_lottery(source, error="no_config"):
+    return {
+        "error": error, "times": None, "pool": [], "prizes": [],
+        "active": False, "source": source,
+    }
+
+
+def _lottery_pack(source):
     def loader():
         cfg = cfg_or_none()
         if not cfg:
-            return {"error": "no_config", "times": None, "pool": [], "prizes": [], "active": False}
-        return lottery_engine.load_overview(cfg, quiet_call)
-    return cached("lottery", 300, loader)
+            return _empty_lottery(source)
+        return lottery_engine.load_overview(cfg, quiet_call, source)
+    return cached(LOTTERY_CACHE_KEYS[source], 300, loader)
+
+
+def lottery_cached(source=lottery_engine.SOURCE_CHECKIN):
+    """签到抽奖（默认）总览；助力抽奖请用 boost_lottery_cached。"""
+    return _lottery_pack(source)
+
+
+def boost_lottery_cached():
+    """助力抽奖总览：独立的活动、次数、奖池与奖品记录。"""
+    return _lottery_pack(lottery_engine.SOURCE_BOOST)
+
+
+def boost_coupons_cached():
+    def loader():
+        cfg = cfg_or_none()
+        if not cfg:
+            return {"available": None, "next_expire": None, "error": "no_config", "msg": ""}
+        return boost_engine.load_overview(cfg, quiet_call)
+    return cached("boost_coupons", 300, loader)
+
+
+def clear_lottery_cache(source=None):
+    """清除抽奖缓存；source 为空时同时清除签到与助力两类。"""
+    keys = [LOTTERY_CACHE_KEYS[source]] if source else list(LOTTERY_CACHE_KEYS.values())
+    for key in keys:
+        _cache.pop(key, None)
 
 
 def official_address_url(cfg=None):
@@ -590,6 +630,10 @@ def build_overview():
     sign = sign_cached()
     acct = account_cached()
     lottery_pack = lottery_cached()
+    boost_lottery_pack = dict(
+        boost_lottery_cached(),
+        coupons=boost_coupons_cached(),
+    )
     addr_pack = addresses_cached()
     items = goods_pack.get("items") or []
     targets = build_targets(wcfg, items, goods_err=goods_pack.get("err"))
@@ -611,6 +655,7 @@ def build_overview():
         "account": acct,
         "address": build_address_summary(wcfg, addr_pack, cfg),
         "lottery": lottery_pack,
+        "lottery_boost": boost_lottery_pack,
         "watch": {
             "auto_buy_on": len([t for t in targets if t.get("auto_buy")]),
             "auto_buy_total": len(targets),
@@ -651,6 +696,7 @@ def _new_lottery_job():
     return {
         "running": False, "requested": 0, "completed": 0, "wins": 0,
         "results": [], "remaining": None, "activity_name": "",
+        "source": lottery_engine.DEFAULT_SOURCE,
         "speed_mode": lottery_engine.DEFAULT_SPEED_MODE,
         "error": None, "error_kind": None, "stopped": False,
         "cancel_requested": False, "started_at": 0, "finished_at": 0,
@@ -701,13 +747,16 @@ def _lottery_job_update(**fields):
         _lottery_job.update(fields)
 
 
-def do_lottery_start(value, operation_id=None, token=None, speed_mode=None):
+def do_lottery_start(value, operation_id=None, token=None, speed_mode=None, source=None):
     global _lottery_job, _lottery_grant, _lottery_used_grants
     try:
         count = lottery_engine.validate_count(value)
         mode = lottery_engine.validate_speed_mode(speed_mode)
+        lottery_source = lottery_engine.validate_source(source)
     except lottery_engine.LotteryError as exc:
         return {"ok": False, "msg": str(exc)}
+    lottery_type = lottery_engine.LOTTERY_SOURCES[lottery_source]
+    source_label = lottery_engine.SOURCE_LABELS[lottery_source]
     cfg = cfg_or_none()
     if not cfg:
         return {"ok": False, "msg": "config.json 缺失或凭证为空"}
@@ -738,7 +787,7 @@ def do_lottery_start(value, operation_id=None, token=None, speed_mode=None):
         _lottery_job = _new_lottery_job()
         _lottery_job.update({
             "running": True, "requested": count, "started_at": time.time(),
-            "operation_id": operation_id, "speed_mode": mode,
+            "operation_id": operation_id, "speed_mode": mode, "source": lottery_source,
         })
 
     def should_stop():
@@ -751,6 +800,7 @@ def do_lottery_start(value, operation_id=None, token=None, speed_mode=None):
                 progress=lambda state: _lottery_job_update(**state),
                 should_stop=should_stop,
                 speed_mode=mode,
+                lottery_type=lottery_type,
             )
             _lottery_job_update(**dict(result, finished_at=time.time()))
         except lottery_engine.LotteryError as exc:
@@ -764,12 +814,16 @@ def do_lottery_start(value, operation_id=None, token=None, speed_mode=None):
                 error_kind="error", finished_at=time.time(),
             )
         finally:
-            _cache.pop("lottery", None)
+            clear_lottery_cache(lottery_source)
             _cache.pop("account", None)
 
     threading.Thread(target=worker, daemon=True).start()
     mode_label = "极速模式" if mode == lottery_engine.SPEED_MODE_FAST else "拟人节奏"
-    return {"ok": True, "msg": "已启动 %d 次批量抽取（%s），可随时停止后续次数" % (count, mode_label), "job": lottery_job_snapshot()}
+    return {
+        "ok": True,
+        "msg": "已启动 %d 次%s批量抽取（%s），可随时停止后续次数" % (count, source_label, mode_label),
+        "job": lottery_job_snapshot(),
+    }
 
 
 def do_lottery_stop():
@@ -778,6 +832,105 @@ def do_lottery_stop():
             return {"ok": False, "msg": "当前没有正在执行的批量抽奖任务"}
         _lottery_job["cancel_requested"] = True
     return {"ok": True, "msg": "已请求停止，将在当前次结束后停止后续抽取", "job": lottery_job_snapshot()}
+
+
+# ---------------- 助力券自动使用 ----------------
+
+def _new_boost_job():
+    return {
+        "running": False, "requested": 0, "completed": 0,
+        "results": [], "skipped": [], "candidates": 0, "remaining": None,
+        "error": None, "error_kind": None, "stopped": False,
+        "cancel_requested": False, "started_at": 0, "finished_at": 0,
+    }
+
+
+_boost_job = _new_boost_job()
+_boost_job_lock = threading.Lock()
+
+
+def _boost_job_snapshot_locked():
+    return dict(
+        _boost_job,
+        results=[dict(item) for item in _boost_job["results"]],
+        skipped=[dict(item) for item in _boost_job["skipped"]],
+    )
+
+
+def boost_job_snapshot():
+    with _boost_job_lock:
+        return _boost_job_snapshot_locked()
+
+
+def _boost_job_update(**fields):
+    with _boost_job_lock:
+        for key in ("results", "skipped"):
+            if key in fields:
+                fields[key] = [dict(item) for item in fields[key]]
+        _boost_job.update(fields)
+
+
+def do_boost_start(value=None):
+    """自动随机使用助力券；value 为空表示用完全部可用助力券。"""
+    global _boost_job
+    try:
+        count = None if value in (None, "") else boost_engine.validate_count(value)
+    except boost_engine.BoostError as exc:
+        return {"ok": False, "msg": str(exc)}
+    cfg = cfg_or_none()
+    if not cfg:
+        return {"ok": False, "msg": "config.json 缺失或凭证为空"}
+
+    with _boost_job_lock:
+        if _boost_job["running"]:
+            return {
+                "ok": False, "code": "running", "msg": "已有助力任务正在执行",
+                "job": _boost_job_snapshot_locked(),
+            }
+        _boost_job = _new_boost_job()
+        _boost_job.update({"running": True, "requested": count or 0, "started_at": time.time()})
+
+    def should_stop():
+        return boost_job_snapshot()["cancel_requested"]
+
+    def worker():
+        try:
+            result = boost_engine.run_boost(
+                cfg, quiet_call, count,
+                progress=lambda state: _boost_job_update(**state),
+                should_stop=should_stop,
+                own_uid=cfg.get("model_user_id"),
+            )
+            _boost_job_update(**dict(result, finished_at=time.time()))
+        except boost_engine.BoostError as exc:
+            _boost_job_update(
+                running=False, error=str(exc), error_kind=exc.kind,
+                finished_at=time.time(),
+            )
+        except Exception as exc:
+            _boost_job_update(
+                running=False, error="助力任务异常：%s" % exc,
+                error_kind="error", finished_at=time.time(),
+            )
+        finally:
+            _cache.pop("boost_coupons", None)
+            clear_lottery_cache(lottery_engine.SOURCE_BOOST)
+
+    threading.Thread(target=worker, daemon=True).start()
+    label = "全部可用" if count is None else str(count)
+    return {
+        "ok": True,
+        "msg": "已开始自动使用助力券（%s 张），随机选择可助力作品，可随时停止后续助力" % label,
+        "job": boost_job_snapshot(),
+    }
+
+
+def do_boost_stop():
+    with _boost_job_lock:
+        if not _boost_job["running"]:
+            return {"ok": False, "msg": "当前没有正在执行的助力任务"}
+        _boost_job["cancel_requested"] = True
+    return {"ok": True, "msg": "已请求停止，将在当前张结束后停止后续助力", "job": boost_job_snapshot()}
 
 
 def do_signin():
@@ -1367,6 +1520,12 @@ def do_auth_logout(remove_tasks=False):
             _lottery_job.update(_new_lottery_job())
         _lottery_grant = None
         _lottery_used_grants.clear()
+    with _boost_job_lock:
+        if _boost_job.get("running"):
+            _boost_job["cancel_requested"] = True
+        else:
+            _boost_job.clear()
+            _boost_job.update(_new_boost_job())
     cleaned = auth_manager.purge_local_data(
         config_path=cc.CONFIG_PATH,
         watch_cfg_path=WATCH_CFG_PATH,
@@ -1476,6 +1635,8 @@ class Handler(BaseHTTPRequestHandler):
                 return self._json(build_overview())
         if path == "/api/lottery/job":
             return self._json(lottery_job_snapshot(include_grant=True))
+        if path == "/api/boost/job":
+            return self._json(boost_job_snapshot())
         if path == "/api/goods":
             q = (parse_qs(urlparse(self.path).query).get("q") or [""])[0].strip()
             with _lock:
@@ -1533,9 +1694,14 @@ class Handler(BaseHTTPRequestHandler):
                     payload.get("count"), payload.get("operation_id"),
                     self.headers.get("X-Creality-Lottery-Token"),
                     speed_mode=payload.get("speed_mode"),
+                    source=payload.get("source"),
                 ))
             if action == "lottery_stop":
                 return self._json(do_lottery_stop())
+            if action == "boost_start":
+                return self._json(do_boost_start(payload.get("count")))
+            if action == "boost_stop":
+                return self._json(do_boost_stop())
             if action == "toggle_target_autobuy":
                 return self._json(do_toggle_target_autobuy(payload.get("id"), payload.get("value")))
             if action == "toggle_all_autobuy":

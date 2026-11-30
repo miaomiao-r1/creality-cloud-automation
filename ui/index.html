@@ -835,6 +835,30 @@
   .lottery-pager{display:flex; align-items:center; justify-content:flex-end; gap:9px; margin-top:12px; color:var(--muted); font-size:11.5px}
   .lottery-empty{padding:28px 12px; text-align:center; color:var(--dim); font-size:12px}
   .lottery-error{color:var(--bad-fg)}
+  .lottery-sources{display:flex; align-items:center; gap:6px; margin-bottom:12px; padding:4px; width:fit-content; max-width:100%; border:1px solid var(--line); border-radius:11px; background:rgba(7,11,20,.5)}
+  .lottery-source{
+    appearance:none; display:inline-flex; align-items:center; gap:7px; padding:7px 16px; margin:0;
+    color:var(--muted); background:transparent; border:1px solid transparent; border-radius:8px;
+    box-shadow:none; font-size:12.5px; font-weight:600; cursor:pointer;
+    transition:color .16s var(--ease), background .16s var(--ease), border-color .16s var(--ease);
+  }
+  .lottery-source:hover{color:var(--text); background:rgba(192,132,252,.07); transform:none}
+  .lottery-source.active{color:#f3e8ff; background:rgba(192,132,252,.16); border-color:rgba(192,132,252,.38)}
+  .lottery-source .count{padding:1px 7px; border-radius:99px; background:rgba(143,163,191,.12); color:var(--dim); font:10.5px var(--font-mono)}
+  .lottery-source.active .count{background:rgba(192,132,252,.2); color:#f3e8ff}
+  .boost-panel{margin-bottom:6px}
+  .boost-toolbar{border-color:rgba(103,232,249,.2); background:linear-gradient(105deg, rgba(103,232,249,.07), rgba(7,11,20,.52) 58%)}
+  .boost-notice{
+    margin:0 0 13px; padding:10px 12px; border-radius:var(--r-sm); font-size:12.5px; line-height:1.6;
+    color:var(--warn-fg); background:var(--warn-soft); border:1px solid var(--warn-line);
+  }
+  .boost-notice a{color:var(--cyan); text-decoration:none; margin-left:8px; white-space:nowrap}
+  .boost-notice a:hover{text-decoration:underline}
+  .boost-results{margin-bottom:13px; max-height:260px}
+  .result-sub{color:var(--dim); font-size:11px; margin-left:8px}
+  .result-status.skip{color:var(--muted); background:var(--muted-soft); border:1px solid var(--muted-line)}
+  .boost-divider{display:flex; align-items:center; gap:10px; margin:6px 0 13px; color:var(--dim); font-size:11.5px; letter-spacing:.3px}
+  .boost-divider::before,.boost-divider::after{content:""; flex:1; height:1px; background:var(--line)}
   @media (max-width:960px){
     .prize-grid{grid-template-columns:repeat(2,minmax(0,1fr))}
     .lottery-controls{justify-content:flex-start}
@@ -1965,9 +1989,41 @@
       <h2 class="card-title"><span class="accent-bar"></span>批量抽奖中心</h2>
       <span class="card-sub-tag" id="lotteryActivity">签到福利抽奖</span>
     </div>
+    <div class="lottery-sources" id="lotterySources" role="tablist" aria-label="抽奖券来源">
+      <button type="button" class="lottery-source active" data-source="checkin" role="tab" aria-selected="true">签到获取 <span class="count" id="lotterySourceCheckin">—</span></button>
+      <button type="button" class="lottery-source" data-source="boost" role="tab" aria-selected="false">助力获取 <span class="count" id="lotterySourceBoost">—</span></button>
+    </div>
+    <div class="boost-panel" id="boostPanel" hidden>
+      <div class="lottery-toolbar boost-toolbar">
+        <div class="lottery-balance">
+          <span class="label">可用助力券</span>
+          <strong id="boostAvailable">—</strong>
+          <span class="pill off" id="boostExpire">—</span>
+        </div>
+        <div class="lottery-controls">
+          <label class="lottery-count-label">使用张数
+            <input type="number" id="boostCount" value="1" min="1" max="50" step="1" inputmode="numeric" aria-label="本次使用助力券张数">
+          </label>
+          <button type="button" class="ghost" id="boostAll">全部可用</button>
+          <button type="button" class="primary" id="boostStart">自动使用助力券</button>
+          <button type="button" class="ghost" id="boostStop" hidden>停止后续助力</button>
+        </div>
+      </div>
+      <div class="lottery-help">每使用 1 张助力券，将从你下载 / 云切片 / 云打印过的公开作品中随机挑选作品自动助力（同一作品单次任务最多助力一次），并获得 1 次「助力抽奖」机会；该抽奖次数与签到获得的次数分开计算、互不通用。每周最多获得 4 张助力券，有效期 30 天；若没有可助力的作品，请先浏览作品后再试。</div>
+      <div class="boost-notice" id="boostNotice" hidden role="status"></div>
+      <div class="lottery-progress" id="boostProgress" hidden aria-live="polite">
+        <div class="lottery-progress-head">
+          <span id="boostJobText">准备中…</span>
+          <span class="num" id="boostJobNums">0 / 0</span>
+        </div>
+        <div class="lottery-progress-track"><div class="lottery-progress-bar" id="boostProgressBar"></div></div>
+      </div>
+      <div class="lottery-results boost-results" id="boostResults" hidden></div>
+      <div class="boost-divider">助力抽奖 · 使用助力券获得的抽奖次数</div>
+    </div>
     <div class="lottery-toolbar">
       <div class="lottery-balance">
-        <span class="label">可用抽奖次数</span>
+        <span class="label" id="lotteryAvailLabel">可用抽奖次数</span>
         <strong id="lotteryAvailable">—</strong>
         <span class="pill off" id="lotteryState">加载中</span>
       </div>
@@ -1984,7 +2040,7 @@
         <button type="button" class="ghost" id="lotteryStop" hidden>停止后续抽取</button>
       </div>
     </div>
-    <div class="lottery-help">默认采用拟人节奏（每次间隔 5–9 秒随机，覆盖前端开奖动画耗时）；勾选「去除动画时长（更快）」将以约 0.8 秒/次抽取但风控风险更高。单次最多 100 次，不会随签到或重启自动消耗；异常即停且不自动重试，停止操作可随时生效。</div>
+    <div class="lottery-help" id="lotteryHelp">默认采用拟人节奏（每次间隔 5–9 秒随机，覆盖前端开奖动画耗时）；勾选「去除动画时长（更快）」将以约 0.8 秒/次抽取但风控风险更高。单次最多 100 次，不会随签到或重启自动消耗；异常即停且不自动重试，停止操作可随时生效。</div>
     <div class="lottery-progress" id="lotteryProgress" hidden aria-live="polite">
       <div class="lottery-progress-head">
         <span id="lotteryJobText">准备中…</span>
@@ -2164,6 +2220,14 @@ let autoRefresh = true,
     activeFilter = 'all',
     goodsCache = [],
     lotteryData = {},
+    lotterySource = 'checkin',
+    lotteryAll = {checkin: {}, boost: {}},
+    boostData = {},
+    boostJob = {},
+    boostStarting = false,
+    boostAwaiting = false,
+    boostPolling = false,
+    boostPollTimer = null,
     lotteryTab = 'pool',
     lotteryHistoryPage = 1,
     lotteryHistoryPageSize = 8,
@@ -2358,8 +2422,17 @@ function syncLotteryFastToggle(){
   wrap.classList.toggle('active', !!input.checked);
   wrap.classList.toggle('disabled', !!input.disabled);
 }
+const LOTTERY_SOURCE_LABELS = {checkin: '签到福利抽奖', boost: '助力抽奖'};
+const LOTTERY_HELP_CHECKIN = '默认采用拟人节奏（每次间隔 5–9 秒随机，覆盖前端开奖动画耗时）；勾选「去除动画时长（更快）」将以约 0.8 秒/次抽取但风控风险更高。单次最多 100 次，不会随签到或重启自动消耗；异常即停且不自动重试，停止操作可随时生效。';
+const LOTTERY_HELP_BOOST = '助力获取的抽奖次数仅可用于助力抽奖，不与签到获得的次数混用。抽取节奏、风控提示与停止规则和签到抽奖一致；不会随助力自动消耗，需手动确认后才会抽取。';
+function lotteryJobForView(){
+  // 抽奖任务全局只允许一个；仅在对应来源标签页展示其进度与结果。
+  return (lotteryJob.source || 'checkin') === lotterySource ? lotteryJob : {};
+}
+function fmtTimes(value){ return value == null ? '—' : value; }
 function updateLotteryControls(){
   const running = !!lotteryJob.running;
+  const mine = running && (lotteryJob.source || 'checkin') === lotterySource;
   const pending = lotteryStarting || !!lotteryPendingGrant;
   const hasGrant = !!(lotteryPendingGrant || lotteryGrant);
   const times = Number(lotteryData.times);
@@ -2368,7 +2441,7 @@ function updateLotteryControls(){
   syncLotteryFastToggle();
   $('lotteryAll').disabled = running || pending || !(times > 0);
   $('lotteryStart').disabled = running || pending || !hasGrant || !lotteryData.active || !(times > 0);
-  $('lotteryStop').hidden = !running;
+  $('lotteryStop').hidden = !mine;
   $('lotteryStop').disabled = !!lotteryJob.cancel_requested;
 }
 function renderLotteryPool(){
@@ -2405,7 +2478,8 @@ function renderLotteryHistory(){
   $('lotteryNext').disabled = lotteryHistoryPage >= pages;
 }
 function renderLotteryResults(){
-  const results = Array.isArray(lotteryJob.results) ? lotteryJob.results : [];
+  const view = lotteryJobForView();
+  const results = Array.isArray(view.results) ? view.results : [];
   $('lotteryResultCount').textContent = results.length;
   $('lotteryResults').innerHTML = results.length ? results.map(item => `
     <div class="result-row">
@@ -2427,17 +2501,71 @@ function selectLotteryTab(tab){
   $('lotteryResultsPanel').hidden = lotteryTab !== 'results';
   $('lotteryHistoryPanel').hidden = lotteryTab !== 'history';
 }
-function renderLottery(lot){
-  lotteryData = lot && typeof lot === 'object' ? lot : {};
+function renderLottery(lot, boostLot){
+  lotteryAll = {
+    checkin: lot && typeof lot === 'object' ? lot : {},
+    boost: boostLot && typeof boostLot === 'object' ? boostLot : {},
+  };
+  applyLotterySource();
+}
+function applyLotterySource(){
+  lotteryData = lotteryAll[lotterySource] || {};
   const times = lotteryData.times;
-  $('lotteryActivity').textContent = lotteryData.name || '签到福利抽奖';
+  const isBoost = lotterySource === 'boost';
+  document.querySelectorAll('#lotterySources [data-source]').forEach(btn => {
+    const active = btn.dataset.source === lotterySource;
+    btn.classList.toggle('active', active);
+    btn.setAttribute('aria-selected', active ? 'true' : 'false');
+  });
+  $('lotterySourceCheckin').textContent = fmtTimes(lotteryAll.checkin.times);
+  $('lotterySourceBoost').textContent = fmtTimes(lotteryAll.boost.times);
+  $('boostPanel').hidden = !isBoost;
+  $('lotteryAvailLabel').textContent = isBoost ? '可用助力抽奖次数' : '可用抽奖次数';
+  $('lotteryHelp').textContent = isBoost ? LOTTERY_HELP_BOOST : LOTTERY_HELP_CHECKIN;
+  $('lotteryActivity').textContent = lotteryData.name || LOTTERY_SOURCE_LABELS[lotterySource];
   $('lotteryAvailable').textContent = times == null ? '—' : `${times} 次`;
   $('lotteryState').textContent = lotteryData.error ? '数据异常' : lotteryData.active ? '活动进行中' : '当前不可抽';
   $('lotteryState').className = 'pill ' + (lotteryData.active && !lotteryData.error ? 'ok' : 'off');
-  if(lotteryData.official_url) $('lotteryOfficial').href = lotteryData.official_url;
+  $('lotteryOfficial').href = lotteryData.official_url || 'https://share.crealitycloud.cn/';
   renderLotteryPool();
   renderLotteryHistory();
+  renderLotteryResults();
+  renderLotteryJobView();
+  renderBoostPanel();
   updateLotteryControls();
+}
+function selectLotterySource(source){
+  const next = source === 'boost' ? 'boost' : 'checkin';
+  if(next === lotterySource) return;
+  lotterySource = next;
+  lotteryHistoryPage = 1;
+  applyLotterySource();
+}
+function renderLotteryJobView(){
+  const runningOther = !!lotteryJob.running && (lotteryJob.source || 'checkin') !== lotterySource;
+  if(runningOther){
+    const requested = Number(lotteryJob.requested) || 0;
+    const completed = Number(lotteryJob.completed) || 0;
+    const otherLabel = (lotteryJob.source || 'checkin') === 'boost' ? '助力获取' : '签到获取';
+    $('lotteryProgress').hidden = false;
+    $('lotteryJobNums').textContent = `${completed} / ${requested}`;
+    $('lotteryProgressBar').style.width = requested ? `${Math.min(100, completed / requested * 100)}%` : '0%';
+    $('lotteryJobText').textContent = `另一个来源（「${otherLabel}」）正在批量抽取中，请等待完成或切回停止`;
+    return;
+  }
+  const view = lotteryJobForView();
+  const requested = Number(view.requested) || 0;
+  const completed = Number(view.completed) || 0;
+  $('lotteryProgress').hidden = requested <= 0;
+  $('lotteryJobNums').textContent = `${completed} / ${requested}`;
+  $('lotteryProgressBar').style.width = requested ? `${Math.min(100, completed / requested * 100)}%` : '0%';
+  const modeLabel = view.speed_mode === 'fast' ? '极速模式' : '拟人节奏';
+  let text = '准备中…';
+  if(view.running) text = view.cancel_requested ? '正在停止后续抽取…' : `正在连续抽取（${modeLabel}） · 已中奖 ${Number(view.wins) || 0} 次`;
+  else if(view.error) text = `已停止：${view.error}`;
+  else if(view.stopped) text = `已停止 · 完成 ${completed} 次，中奖 ${Number(view.wins) || 0} 次`;
+  else if(requested) text = `本次完成 · 抽取 ${completed} 次，中奖 ${Number(view.wins) || 0} 次`;
+  $('lotteryJobText').textContent = text;
 }
 function renderLotteryJob(job){
   lotteryJob = job && typeof job === 'object' ? job : {};
@@ -2449,33 +2577,26 @@ function renderLotteryJob(job){
     lotteryPendingGrant = null;
     lotteryStarting = false;
   }
-  const requested = Number(lotteryJob.requested) || 0;
-  const completed = Number(lotteryJob.completed) || 0;
-  $('lotteryProgress').hidden = requested <= 0;
-  $('lotteryJobNums').textContent = `${completed} / ${requested}`;
-  $('lotteryProgressBar').style.width = requested ? `${Math.min(100, completed / requested * 100)}%` : '0%';
-  const modeLabel = lotteryJob.speed_mode === 'fast' ? '极速模式' : '拟人节奏';
-  let text = '准备中…';
-  if(lotteryJob.running) text = lotteryJob.cancel_requested ? '正在停止后续抽取…' : `正在连续抽取（${modeLabel}） · 已中奖 ${Number(lotteryJob.wins) || 0} 次`;
-  else if(lotteryJob.error) text = `已停止：${lotteryJob.error}`;
-  else if(lotteryJob.stopped) text = `已停止 · 完成 ${completed} 次，中奖 ${Number(lotteryJob.wins) || 0} 次`;
-  else if(requested) text = `本次完成 · 抽取 ${completed} 次，中奖 ${Number(lotteryJob.wins) || 0} 次`;
-  $('lotteryJobText').textContent = text;
+  renderLotteryJobView();
   renderLotteryResults();
   updateLotteryControls();
 }
 async function syncLotteryJob(){
-  if(lotteryPolling) return;
+  if(!appReady || lotteryPolling) return;
   lotteryPolling = true;
   const wasRunning = !!lotteryJob.running;
   const firstSync = !Number(lotteryJob.requested);
   try{
     const job = await api('/api/lottery/job');
+    if(!appReady) return;
     if(job.start_token && job.grant_operation_id){
       lotteryGrant = {token: job.start_token, operation_id: job.grant_operation_id, expires: job.grant_expires};
     }
     renderLotteryJob(job);
-    if(firstSync && job.running) selectLotteryTab('results');
+    if(firstSync && job.running){
+      selectLotterySource(job.source || 'checkin');
+      selectLotteryTab('results');
+    }
     if(wasRunning && !job.running){
       await load();
       if(job.error) toast(job.error, 'err');
@@ -2487,8 +2608,11 @@ async function syncLotteryJob(){
   }finally{
     lotteryPolling = false;
     clearTimeout(lotteryPollTimer);
-    const delay = lotteryJob.running || lotteryStarting || lotteryPendingGrant ? 800 : 5000;
-    lotteryPollTimer = setTimeout(syncLotteryJob, delay);
+    lotteryPollTimer = null;
+    if(appReady){
+      const delay = lotteryJob.running || lotteryStarting || lotteryPendingGrant ? 800 : 5000;
+      lotteryPollTimer = setTimeout(syncLotteryJob, delay);
+    }
   }
 }
 async function handleLotteryStart(){
@@ -2511,9 +2635,11 @@ async function handleLotteryStart(){
   const fastMode = !!$('lotteryFastMode').checked;
   const speedMode = fastMode ? 'fast' : 'human';
   const etaText = fmtLotteryEta(count, fastMode);
+  const source = lotterySource;
+  const activityName = lotteryData.name || LOTTERY_SOURCE_LABELS[source];
   const ok = await confirmModal(fastMode ? {
     title: `风控风险提示 · 极速抽取 ${count} 次`,
-    subtitle: `${lotteryData.name || '签到福利抽奖'} · 已开启「去除动画时长（更快）」约 0.8 秒/次（预计耗时 ${etaText}）`,
+    subtitle: `${activityName} · 已开启「去除动画时长（更快）」约 0.8 秒/次（预计耗时 ${etaText}）`,
     items: [
       '高风控风险：跳过官网开奖动画耗时、以接近 1 次/秒的固定频率连抽极易被识别为脚本直调接口',
       '潜在后果：可能触发限流报错、中奖率降权、实物/高价值奖品审核异常，极端情况下可能影响账号安全',
@@ -2524,7 +2650,7 @@ async function handleLotteryStart(){
     tone: 'danger'
   } : {
     title: `确认批量抽取 ${count} 次（拟人节奏）`,
-    subtitle: `${lotteryData.name || '签到福利抽奖'} · 将消耗 ${count} 次抽奖机会（预计耗时 ${etaText}）`,
+    subtitle: `${activityName} · 将消耗 ${count} 次${source === 'boost' ? '助力' : ''}抽奖机会（预计耗时 ${etaText}）`,
     items: [
       '拟人节奏：每次抽取间隔 5–9 秒随机等待，覆盖官网前端开奖动画耗时以降低高频特征',
       '风险提示：任何自动化接口调用仍存在平台风控可能，建议控制单批次数，重要主号亦可直接前往官网手动点击',
@@ -2540,7 +2666,7 @@ async function handleLotteryStart(){
   updateLotteryControls();
   try{
     const r = await act('lottery_start',
-      {count, speed_mode: speedMode, operation_id: grant.operation_id},
+      {count, speed_mode: speedMode, source, operation_id: grant.operation_id},
       {headers: {'X-Creality-Lottery-Token': grant.token}}
     );
     lotteryPendingGrant = null;
@@ -2559,6 +2685,165 @@ async function handleLotteryStart(){
 async function handleLotteryStop(){
   const r = await act('lottery_stop');
   if(r.job) renderLotteryJob(r.job);
+}
+
+const BOOST_MAX_COUNT = 50;
+function fmtCouponExpire(ts){
+  const text = fmtPrizeTime(ts);
+  return text === '—' ? '' : text.slice(0, 10);
+}
+function updateBoostControls(){
+  const running = !!boostJob.running;
+  const busy = running || boostStarting;
+  const available = Number(boostData.available);
+  $('boostCount').disabled = busy;
+  $('boostAll').disabled = busy || !(available > 0);
+  $('boostStart').disabled = busy || !(available > 0);
+  $('boostStop').hidden = !running;
+  $('boostStop').disabled = !!boostJob.cancel_requested;
+}
+function renderBoostResults(){
+  const results = Array.isArray(boostJob.results) ? boostJob.results : [];
+  const skipped = Array.isArray(boostJob.skipped) ? boostJob.skipped : [];
+  const box = $('boostResults');
+  box.hidden = !(results.length || skipped.length);
+  const rows = results.map(item => `
+    <div class="result-row">
+      <span class="result-index">#${item.index}</span>
+      ${thumbHtml(item.picture, item.name, false)}
+      <span class="result-name" title="${esc(item.name)}">${esc(item.name)}${item.author ? `<span class="result-sub">${esc(item.author)}</span>` : ''}</span>
+      <span class="result-status win">助力成功</span>
+    </div>`);
+  if(skipped.length){
+    const reasons = Array.from(new Set(skipped.map(item => item.reason).filter(Boolean))).join('；');
+    rows.push(`
+    <div class="result-row">
+      <span class="result-name" title="${esc(reasons)}">已跳过 ${skipped.length} 个不可助力的作品<span class="result-sub">${esc(reasons)}</span></span>
+      <span class="result-status skip">已换作品</span>
+    </div>`);
+  }
+  box.innerHTML = rows.join('');
+}
+function renderBoostNotice(){
+  const notice = $('boostNotice');
+  if(boostJob.error_kind === 'no_model' && boostJob.error){
+    notice.hidden = false;
+    notice.innerHTML = `${esc(boostJob.error)}<a href="https://www.crealitycloud.cn/" target="_blank" rel="noopener noreferrer">去创想云浏览作品 ↗</a>`;
+  }else{
+    notice.hidden = true;
+    notice.textContent = '';
+  }
+}
+function renderBoostJob(job){
+  boostJob = job && typeof job === 'object' ? job : {};
+  const requested = Number(boostJob.requested) || 0;
+  const completed = Number(boostJob.completed) || 0;
+  const hasJob = !!(boostJob.running || requested > 0 || boostJob.error || boostJob.started_at);
+  $('boostProgress').hidden = !hasJob;
+  $('boostJobNums').textContent = requested ? `${completed} / ${requested}` : `${completed}`;
+  $('boostProgressBar').style.width = requested ? `${Math.min(100, completed / requested * 100)}%` : '0%';
+  let text = '准备中…';
+  if(boostJob.running) text = boostJob.cancel_requested ? '正在停止后续助力…' : `正在随机挑选作品助力 · 已成功 ${completed} 张`;
+  else if(boostJob.error) text = `已停止：${boostJob.error}`;
+  else if(boostJob.stopped) text = `已停止 · 成功助力 ${completed} 张`;
+  else if(hasJob) text = `本次完成 · 成功助力 ${completed} 张，获得 ${completed} 次助力抽奖机会`;
+  $('boostJobText').textContent = text;
+  renderBoostResults();
+  renderBoostNotice();
+  updateBoostControls();
+}
+function renderBoostPanel(){
+  const coupons = (lotteryAll.boost && lotteryAll.boost.coupons) || {};
+  boostData = coupons;
+  const available = coupons.available;
+  $('boostAvailable').textContent = available == null ? '—' : `${available} 张`;
+  const pill = $('boostExpire');
+  if(coupons.error){
+    pill.textContent = '数据异常';
+    pill.className = 'pill bad';
+  }else if(available > 0){
+    const expire = fmtCouponExpire(coupons.next_expire);
+    pill.textContent = expire ? `最近到期 ${expire}` : '可使用';
+    pill.className = 'pill info';
+  }else{
+    pill.textContent = available == null ? '加载中' : '暂无可用';
+    pill.className = 'pill off';
+  }
+  updateBoostControls();
+}
+async function syncBoostJob(){
+  if(!appReady || boostPolling) return;
+  boostPolling = true;
+  const wasRunning = !!boostJob.running || boostAwaiting;
+  try{
+    const job = await api('/api/boost/job');
+    if(!appReady) return;
+    renderBoostJob(job);
+    if(wasRunning && !job.running){
+      boostAwaiting = false;
+      await load();
+      if(job.error) toast(job.error, 'err');
+      else if(job.stopped) toast('已停止后续助力', 'ok');
+      else toast(`自动助力完成：成功 ${job.completed} 张，获得 ${job.completed} 次助力抽奖机会`, 'ok');
+    }
+  }catch(e){
+    // 临时断开时保留任务状态并继续轮询，不重复发起助力。
+  }finally{
+    boostPolling = false;
+    clearTimeout(boostPollTimer);
+    boostPollTimer = null;
+    if(appReady){
+      boostPollTimer = setTimeout(syncBoostJob, boostJob.running || boostStarting || boostAwaiting ? 1000 : 5000);
+    }
+  }
+}
+async function handleBoostStart(){
+  if(boostJob.running || boostStarting) return;
+  const available = Number(boostData.available) || 0;
+  if(!(available > 0)){
+    toast('当前没有可用助力券', 'err');
+    return;
+  }
+  const count = Number($('boostCount').value);
+  if(!Number.isInteger(count) || count < 1 || count > BOOST_MAX_COUNT){
+    toast(`请输入 1–${BOOST_MAX_COUNT} 的整数张数`, 'err');
+    return;
+  }
+  if(count > available){
+    toast(`当前仅有 ${available} 张可用助力券，请减少使用张数`, 'err');
+    return;
+  }
+  const ok = await confirmModal({
+    title: `确认自动使用 ${count} 张助力券`,
+    subtitle: '将从你下载 / 云切片 / 云打印过的公开作品中随机挑选，逐张自动助力',
+    items: [
+      '每使用 1 张助力券，被助力作品的作者会获得酷维豆奖励；使用后不可撤销，助力券不会退回',
+      '每次助力成功获得 1 次「助力抽奖」机会，与签到获得的抽奖次数分开计算、互不通用',
+      '同一作品单次任务最多助力一次；不可助力的作品会自动跳过并换下一个，每张间隔 3–6 秒随机',
+      '没有可助力的作品时会提示先浏览作品，不会消耗助力券；异常即停且不自动重试，执行中可随时停止',
+      '官方要求真实参与助力，异常或作弊行为可能被暂停发放助力券资格，请按需少量使用'
+    ],
+    confirmText: '开始自动助力',
+    tone: 'warn'
+  });
+  if(!ok) return;
+  boostStarting = true;
+  updateBoostControls();
+  try{
+    const r = await act('boost_start', {count});
+    if(r.job) renderBoostJob(r.job);
+    if(r.ok) boostAwaiting = true;
+  }catch(e){
+    toast('启动结果暂不确定，正在核对任务状态，请勿重复提交', 'err');
+  }finally{
+    boostStarting = false;
+    updateBoostControls();
+    syncBoostJob();
+  }
+}
+async function handleBoostStop(){
+  const r = await act('boost_stop');
+  if(r.job) renderBoostJob(r.job);
 }
 
 function renderTasks(t){
@@ -2765,12 +3050,16 @@ function render(d){
     `<span>可用积分</span><span class="pill info">云币 ${fmtMoney(coin)}</span>`;
 
   const lot = d.lottery || {};
-  renderLottery(lot);
-  const lotteryTimes = lot.times;
+  const boostLot = d.lottery_boost || {};
+  renderLottery(lot, boostLot);
+  const hasLotteryTimes = lot.times != null || boostLot.times != null;
+  const lotteryTotal = (Number(lot.times) || 0) + (Number(boostLot.times) || 0);
   const kLottery = $('kpiLottery');
-  kLottery.className = 'kpi ' + (lotteryTimes > 0 ? 'lottery' : 'dim');
-  kLottery.querySelector('.kpi-value').textContent = lotteryTimes != null ? `${lotteryTimes} 次` : '—';
-  kLottery.querySelector('.kpi-sub').textContent = lotteryTimes != null ? '签到专属抽奖' : '数据暂不可用';
+  kLottery.className = 'kpi ' + (lotteryTotal > 0 ? 'lottery' : 'dim');
+  kLottery.querySelector('.kpi-value').textContent = hasLotteryTimes ? `${lotteryTotal} 次` : '—';
+  kLottery.querySelector('.kpi-sub').innerHTML = hasLotteryTimes
+    ? `<span>签到 ${esc(fmtTimes(lot.times))}</span><span class="pill info">助力 ${esc(fmtTimes(boostLot.times))}</span>`
+    : '<span>数据暂不可用</span>';
 
   const w = d.watch || {}, ts = w.targets || [];
   openUrl = w.open_url || openUrl;
@@ -3561,6 +3850,17 @@ $('lotteryTabs').addEventListener('click', e => {
 });
 $('lotteryPrev').onclick = () => { lotteryHistoryPage -= 1; renderLotteryHistory(); };
 $('lotteryNext').onclick = () => { lotteryHistoryPage += 1; renderLotteryHistory(); };
+$('lotterySources').addEventListener('click', e => {
+  const btn = e.target.closest('[data-source]');
+  if(btn) selectLotterySource(btn.dataset.source);
+});
+$('boostStart').onclick = handleBoostStart;
+$('boostStop').onclick = handleBoostStop;
+$('boostAll').onclick = () => {
+  const available = Math.min(BOOST_MAX_COUNT, Number(boostData.available) || 0);
+  if(available > 0) $('boostCount').value = available;
+  else toast('当前没有可用助力券', 'err');
+};
 
 const ACTIVE_LOGIN_STATES = new Set(['launching', 'waiting_login', 'verifying']);
 
@@ -3613,6 +3913,10 @@ function showAuthGate(mode, statusData){
   clearInterval(autoRefreshTimer);
   autoRefreshTimer = null;
   clearTimeout(authPollTimer);
+  clearTimeout(lotteryPollTimer);
+  lotteryPollTimer = null;
+  clearTimeout(boostPollTimer);
+  boostPollTimer = null;
   authSwitchMode = mode === 'switch';
   appReady = false;
   $('appMain').hidden = true;
@@ -3652,6 +3956,7 @@ function enterMainUI(justLoggedIn){
 
   load();
   syncLotteryJob();
+  syncBoostJob();
   clearInterval(autoRefreshTimer);
   autoRefreshTimer = setInterval(() => {
     if(appReady && autoRefresh && !busy && !document.hidden) load();
