@@ -55,19 +55,13 @@ jobs:
           Expand-Archive -Path $embedZip -DestinationPath $runtimeDir -Force
           Remove-Item $embedZip
 
-          $env:RUNTIME_DIR = (Resolve-Path $runtimeDir).Path
-          python -c '
-import glob, os
-pths = glob.glob(os.path.join(os.environ["RUNTIME_DIR"], "python*._pth"))
-assert pths, "missing ._pth file"
-with open(pths[0], "r+", encoding="utf-8") as f:
-    content = f.read()
-    if ".." not in content.splitlines():
-        if content and not content.endswith("\n"):
-            f.write("\n")
-        f.write("..\n")
-'
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $pth = Get-ChildItem -Path $runtimeDir -Filter "python*._pth" | Select-Object -First 1
+          if (-not $pth) { throw "missing ._pth file" }
+          $pthText = [System.IO.File]::ReadAllText($pth.FullName)
+          if (($pthText -split "\r?\n") -notcontains "..") {
+            $prefix = if ($pthText.Length -gt 0 -and -not $pthText.EndsWith("`n")) { "`n" } else { "" }
+            [System.IO.File]::AppendAllText($pth.FullName, "$prefix..`n", [System.Text.UTF8Encoding]::new($false))
+          }
 
           $files = @(
             "auth_manager.py",
@@ -99,17 +93,17 @@ with open(pths[0], "r+", encoding="utf-8") as f:
           Push-Location $stageRoot
           try {
             & $pyExe -B -c '
-import os
-import auth_manager, creality_checkin, lottery, watch_goods, ui_server
-root = os.environ["STAGE_ROOT"]
-assert os.path.normcase(ui_server.__file__).startswith(os.path.normcase(root)), ui_server.__file__
-got = os.path.normcase(ui_server.resolve_pythonw(root))
-exp = os.path.normcase(os.path.join(root, "runtime", "pythonw.exe"))
-assert got == exp, f"unexpected resolve_pythonw: {got} != {exp}"
-for forbidden in ("config.json", "goods_watch.json", "watch_state.json", "watch.log", "signin.log"):
-    assert not os.path.exists(os.path.join(root, forbidden)), f"forbidden file: {forbidden}"
-print("Portable smoke test OK:", got)
-'
+          import os
+          import auth_manager, creality_checkin, lottery, watch_goods, ui_server
+          root = os.environ["STAGE_ROOT"]
+          assert os.path.normcase(ui_server.__file__).startswith(os.path.normcase(root)), ui_server.__file__
+          got = os.path.normcase(ui_server.resolve_pythonw(root))
+          exp = os.path.normcase(os.path.join(root, "runtime", "pythonw.exe"))
+          assert got == exp, f"unexpected resolve_pythonw: {got} != {exp}"
+          for forbidden in ("config.json", "goods_watch.json", "watch_state.json", "watch.log", "signin.log"):
+              assert not os.path.exists(os.path.join(root, forbidden)), f"forbidden file: {forbidden}"
+          print("Portable smoke test OK:", got)
+          '
             if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           } finally {
             Pop-Location
@@ -128,18 +122,9 @@ print("Portable smoke test OK:", got)
           $zipName = "creality-cloud-automation-$ver-win64-portable.zip"
           $zipPath = "dist/$zipName"
           Compress-Archive -Path "dist/creality-cloud-automation" -DestinationPath $zipPath -CompressionLevel Optimal
-          $env:ZIP_PATH = $zipPath
-          $env:ZIP_NAME = $zipName
-          python -c '
-import hashlib, os
-with open(os.environ["ZIP_PATH"], "rb") as zf:
-    h = hashlib.sha256(zf.read()).hexdigest()
-zip_name = os.environ["ZIP_NAME"]
-with open("dist/SHA256SUMS.txt", "w", encoding="utf-8", newline="\n") as f:
-    f.write(f"{h}  {zip_name}\n")
-print("SHA256:", h)
-'
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $hash = (Get-FileHash -Path $zipPath -Algorithm SHA256).Hash.ToLowerInvariant()
+          [System.IO.File]::WriteAllText((Join-Path (Resolve-Path "dist").Path "SHA256SUMS.txt"), "$hash  $zipName`n", [System.Text.UTF8Encoding]::new($false))
+          Write-Host "SHA256: $hash"
           "version=$ver" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
           "zip_name=$zipName" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
           "zip_path=$zipPath" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
