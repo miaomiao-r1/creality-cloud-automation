@@ -6,10 +6,12 @@ __pycache__/
 .coverage
 htmlcov/
 
-# 虚拟环境
+# 虚拟环境与便携运行时/构建产物
 venv/
 .venv/
 env/
+runtime/
+dist/
 
 # 凭证与敏感配置（含个人 token、收货地址 ID 与监控目标）
 config.json

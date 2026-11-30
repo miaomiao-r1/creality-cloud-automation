@@ -139,6 +139,14 @@ try:
     check("resolve_pythonw 优先返回本地 venv pythonw.exe",
           os.path.normcase(us.resolve_pythonw(fake_repo)) == os.path.normcase(fake_pyw))
 
+    fake_portable = os.path.join(_tmp, "repo_portable")
+    fake_runtime_pyw = os.path.join(fake_portable, "runtime", "pythonw.exe")
+    os.makedirs(os.path.dirname(fake_runtime_pyw), exist_ok=True)
+    with open(fake_runtime_pyw, "wb") as f:
+        f.write(b"mock")
+    check("resolve_pythonw 支持便携版 runtime\\pythonw.exe",
+          os.path.normcase(us.resolve_pythonw(fake_portable)) == os.path.normcase(fake_runtime_pyw))
+
     # 2. _task_targets_current_dir 路径匹配与跨目录识别
     cur_task = {
         "exists": True,

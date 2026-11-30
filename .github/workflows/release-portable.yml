@@ -1,0 +1,167 @@
+name: Build Portable Windows Release
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+    inputs:
+      version:
+        description: 'Optional version label for manual build (e.g. v1.1.0-rc1)'
+        required: false
+        default: ''
+
+permissions:
+  contents: write
+
+jobs:
+  build-portable:
+    runs-on: windows-latest
+    env:
+      PYTHON_EMBED_VERSION: '3.12.10'
+      PYTHON_EMBED_URL: 'https://www.python.org/ftp/python/3.12.10/python-3.12.10-embed-amd64.zip'
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python for CI checks
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - name: Run syntax check and regression tests
+        shell: pwsh
+        run: |
+          python -B -m py_compile auth_manager.py creality_checkin.py lottery.py watch_goods.py ui_server.py
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          Get-ChildItem tests/*.py | Sort-Object Name | ForEach-Object {
+            Write-Host "Running $($_.FullName)"
+            python -B $_.FullName
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          }
+
+      - name: Prepare portable Python embeddable runtime and package files
+        shell: pwsh
+        run: |
+          $stageRoot = "dist/creality-cloud-automation"
+          $runtimeDir = "$stageRoot/runtime"
+          $embedZip = "dist/python-embed.zip"
+
+          if (Test-Path "dist") { Remove-Item -Recurse -Force "dist" }
+          New-Item -ItemType Directory -Force -Path $runtimeDir | Out-Null
+
+          Invoke-WebRequest -Uri $env:PYTHON_EMBED_URL -OutFile $embedZip
+          Expand-Archive -Path $embedZip -DestinationPath $runtimeDir -Force
+          Remove-Item $embedZip
+
+          $env:RUNTIME_DIR = (Resolve-Path $runtimeDir).Path
+          python -c '
+import glob, os
+pths = glob.glob(os.path.join(os.environ["RUNTIME_DIR"], "python*._pth"))
+assert pths, "missing ._pth file"
+with open(pths[0], "r+", encoding="utf-8") as f:
+    content = f.read()
+    if ".." not in content.splitlines():
+        if content and not content.endswith("\n"):
+            f.write("\n")
+        f.write("..\n")
+'
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+          $files = @(
+            "auth_manager.py",
+            "creality_checkin.py",
+            "lottery.py",
+            "watch_goods.py",
+            "ui_server.py",
+            "start_ui.bat",
+            "start_watch.bat",
+            "signin.bat",
+            "config.example.json",
+            "goods_watch.example.json",
+            "README.md",
+            "LICENSE",
+            "SECURITY.md",
+            "CHANGELOG.md"
+          )
+          foreach ($item in $files) {
+            Copy-Item -Path $item -Destination $stageRoot
+          }
+          Copy-Item -Path "ui" -Destination "$stageRoot/ui" -Recurse
+
+      - name: Smoke test portable package
+        shell: pwsh
+        run: |
+          $stageRoot = (Resolve-Path "dist/creality-cloud-automation").Path
+          $pyExe = Join-Path $stageRoot "runtime\python.exe"
+          $env:STAGE_ROOT = $stageRoot
+          Push-Location $stageRoot
+          try {
+            & $pyExe -B -c '
+import os
+import auth_manager, creality_checkin, lottery, watch_goods, ui_server
+root = os.environ["STAGE_ROOT"]
+assert os.path.normcase(ui_server.__file__).startswith(os.path.normcase(root)), ui_server.__file__
+got = os.path.normcase(ui_server.resolve_pythonw(root))
+exp = os.path.normcase(os.path.join(root, "runtime", "pythonw.exe"))
+assert got == exp, f"unexpected resolve_pythonw: {got} != {exp}"
+for forbidden in ("config.json", "goods_watch.json", "watch_state.json", "watch.log", "signin.log"):
+    assert not os.path.exists(os.path.join(root, forbidden)), f"forbidden file: {forbidden}"
+print("Portable smoke test OK:", got)
+'
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          } finally {
+            Pop-Location
+          }
+
+      - name: Archive portable zip and generate SHA256SUMS
+        id: pkg
+        shell: pwsh
+        run: |
+          $ver = "${{ github.ref_name }}"
+          if ("${{ github.ref }}" -notlike "refs/tags/*") {
+            $inputVer = "${{ inputs.version }}".Trim()
+            if ($inputVer) { $ver = $inputVer }
+            else { $ver = "snapshot-${{ github.sha }}".Substring(0, 16) }
+          }
+          $zipName = "creality-cloud-automation-$ver-win64-portable.zip"
+          $zipPath = "dist/$zipName"
+          Compress-Archive -Path "dist/creality-cloud-automation" -DestinationPath $zipPath -CompressionLevel Optimal
+          $env:ZIP_PATH = $zipPath
+          $env:ZIP_NAME = $zipName
+          python -c '
+import hashlib, os
+with open(os.environ["ZIP_PATH"], "rb") as zf:
+    h = hashlib.sha256(zf.read()).hexdigest()
+zip_name = os.environ["ZIP_NAME"]
+with open("dist/SHA256SUMS.txt", "w", encoding="utf-8", newline="\n") as f:
+    f.write(f"{h}  {zip_name}\n")
+print("SHA256:", h)
+'
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          "version=$ver" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
+          "zip_name=$zipName" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
+          "zip_path=$zipPath" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
+
+      - name: Upload workflow artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ steps.pkg.outputs.zip_name }}
+          path: |
+            ${{ steps.pkg.outputs.zip_path }}
+            dist/SHA256SUMS.txt
+
+      - name: Publish GitHub Release
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: softprops/action-gh-release@v2
+        with:
+          files: |
+            ${{ steps.pkg.outputs.zip_path }}
+            dist/SHA256SUMS.txt
+          body: |
+            ## Windows 免安装便携版 (${{ steps.pkg.outputs.version }})
+
+            - **开箱即用**：内置官方 Python ${{ env.PYTHON_EMBED_VERSION }} Embeddable 运行时，无需预先安装 Python 或配置环境变量。
+            - **使用方式**：下载 `${{ steps.pkg.outputs.zip_name }}` 并解压到任意本地目录，双击 `start_ui.bat` 即可启动控制台并引导登录。
+            - **安全校验**：本压缩包由 GitHub Actions 从公开源码自动构建，可在 `SHA256SUMS.txt` 核对文件哈希；内置仅包含示例模板与源码，不含任何个人配置或日志。

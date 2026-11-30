@@ -241,6 +241,7 @@ def resolve_pythonw(base_dir=None):
     candidates = [
         os.path.join(root, "venv", "Scripts", "pythonw.exe"),
         os.path.join(root, ".venv", "Scripts", "pythonw.exe"),
+        os.path.join(root, "runtime", "pythonw.exe"),
         os.path.join(os.path.dirname(os.path.abspath(sys.executable)), "pythonw.exe"),
         shutil.which("pythonw.exe") or "",
     ]
