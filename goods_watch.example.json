@@ -1,0 +1,16 @@
+{
+  "poll_interval": 180,
+  "poll_jitter": 0.3,
+  "quiet_start": 0,
+  "quiet_end": 7,
+  "quiet_interval": 600,
+  "backoff_pause_minutes": 10,
+  "auto_buy": false,
+  "buy_cooldown": 300,
+  "buy_daily_limit": 10,
+  "use_popup": true,
+  "notify_cooldown": 600,
+  "address_id": "",
+  "open_url": "https://www.crealitycloud.cn/shop-center/eshop",
+  "targets": []
+}

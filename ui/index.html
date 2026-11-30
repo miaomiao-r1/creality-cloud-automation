@@ -1,0 +1,2833 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>创想云自动化控制台</title>
+<link rel="icon" href="/favicon.ico" sizes="any">
+<style>
+  :root{
+    --bg-0:#060a13;
+    --bg-1:#0b1220;
+    --surface:rgba(13, 20, 35, 0.74);
+    --surface-solid:#0e1627;
+    --surface-2:rgba(20, 30, 52, 0.78);
+    --surface-hover:rgba(28, 42, 72, 0.86);
+    --field:rgba(7, 11, 20, 0.85);
+    --line:rgba(148, 210, 255, 0.12);
+    --line-strong:rgba(148, 210, 255, 0.24);
+    --highlight:rgba(255, 255, 255, 0.06);
+    --text:#eaf2fb;
+    --muted:#8fa3bf;
+    --dim:#5e718d;
+
+    --cyan:#38bdf8;
+    --cyan-deep:#0ea5e9;
+    --cyan-soft:rgba(56, 189, 248, 0.14);
+    --cyan-line:rgba(56, 189, 248, 0.34);
+
+    --ok:#34d399;
+    --ok-deep:#10b981;
+    --ok-soft:rgba(52, 211, 153, 0.13);
+    --ok-line:rgba(52, 211, 153, 0.34);
+    --ok-fg:#6ee7b7;
+
+    --gold:#fbbf24;
+    --gold-soft:rgba(251, 191, 36, 0.13);
+    --gold-line:rgba(251, 191, 36, 0.32);
+
+    --warn:#f59e0b;
+    --warn-soft:rgba(245, 158, 11, 0.14);
+    --warn-line:rgba(245, 158, 11, 0.34);
+    --warn-fg:#fcd34d;
+
+    --bad:#fb7185;
+    --bad-soft:rgba(251, 113, 133, 0.14);
+    --bad-line:rgba(251, 113, 133, 0.36);
+    --bad-fg:#fda4af;
+
+    --muted-soft:rgba(143, 163, 191, 0.11);
+    --muted-line:rgba(143, 163, 191, 0.22);
+
+    --font-display:"Bahnschrift","DIN Alternate","Segoe UI Variable Display","Microsoft YaHei UI",sans-serif;
+    --font-sans:"Segoe UI Variable Text","Microsoft YaHei UI",system-ui,-apple-system,sans-serif;
+    --font-mono:"Cascadia Code","Cascadia Mono",Consolas,"SF Mono",monospace;
+
+    --r-xs:7px;
+    --r-sm:10px;
+    --r-md:13px;
+    --r-lg:16px;
+    --r-xl:20px;
+    --r-pill:999px;
+    --ease:cubic-bezier(.22, 1, .36, 1);
+    --shadow-card:0 16px 40px -18px rgba(0, 0, 0, .7), inset 0 1px 0 var(--highlight);
+  }
+
+  *{box-sizing:border-box}
+  [hidden]{display:none!important}
+  html{color-scheme:dark}
+  body{
+    margin:0;
+    min-height:100vh;
+    background:
+      radial-gradient(900px 460px at 14% -8%, rgba(56, 189, 248, 0.15), transparent 62%),
+      radial-gradient(760px 420px at 86% -4%, rgba(52, 211, 153, 0.11), transparent 60%),
+      radial-gradient(900px 600px at 50% 100%, rgba(14, 165, 233, 0.06), transparent 65%),
+      linear-gradient(180deg, var(--bg-0) 0%, var(--bg-1) 100%);
+    color:var(--text);
+    font-family:var(--font-sans);
+    font-size:14px;
+    line-height:1.5;
+    -webkit-font-smoothing:antialiased;
+    position:relative;
+    overflow-x:hidden;
+  }
+
+  /* 3D printer build-plate precision grid overlay */
+  body::before{
+    content:"";
+    position:fixed;
+    inset:0;
+    pointer-events:none;
+    z-index:0;
+    background-image:
+      linear-gradient(to right, rgba(56, 189, 248, 0.045) 1px, transparent 1px),
+      linear-gradient(to bottom, rgba(56, 189, 248, 0.045) 1px, transparent 1px);
+    background-size:36px 36px;
+    mask-image:radial-gradient(ellipse 85% 75% at 50% 18%, #000 35%, transparent 100%);
+    -webkit-mask-image:radial-gradient(ellipse 85% 75% at 50% 18%, #000 35%, transparent 100%);
+  }
+
+  /* Custom slim dark scrollbars */
+  ::-webkit-scrollbar{width:7px; height:7px}
+  ::-webkit-scrollbar-track{background:transparent}
+  ::-webkit-scrollbar-thumb{background:rgba(148, 210, 255, 0.18); border-radius:999px}
+  ::-webkit-scrollbar-thumb:hover{background:rgba(56, 189, 248, 0.35)}
+
+  .wrap{
+    position:relative;
+    z-index:1;
+    max-width:1240px;
+    margin:0 auto;
+    padding:18px 22px 64px;
+  }
+
+  /* Entrance animation */
+  @keyframes riseIn{
+    from{opacity:0; transform:translateY(10px)}
+    to{opacity:1; transform:none}
+  }
+  .reveal{animation:riseIn .45s var(--ease) both}
+  .d1{animation-delay:.04s}
+  .d2{animation-delay:.09s}
+  .d3{animation-delay:.14s}
+  .d4{animation-delay:.19s}
+
+  /* Sticky Glass Command Bar */
+  .topbar{
+    position:sticky;
+    top:12px;
+    z-index:50;
+    display:flex;
+    align-items:center;
+    justify-content:space-between;
+    gap:16px;
+    flex-wrap:wrap;
+    padding:11px 16px;
+    margin-bottom:18px;
+    border-radius:var(--r-lg);
+    background:rgba(10, 16, 29, 0.78);
+    backdrop-filter:blur(18px);
+    -webkit-backdrop-filter:blur(18px);
+    border:1px solid var(--line);
+    box-shadow:0 14px 34px -16px rgba(0, 0, 0, .85), inset 0 1px 0 rgba(255, 255, 255, .07);
+  }
+  .brand-group{display:flex; align-items:center; gap:12px; min-width:0}
+  .brand-logo{width:34px; height:34px; flex:0 0 auto; filter:drop-shadow(0 4px 12px rgba(56, 189, 248, .28))}
+  .brand-title{display:flex; align-items:center; gap:10px; flex-wrap:wrap}
+  .brand-name{
+    font-family:var(--font-display);
+    font-size:17px;
+    font-weight:700;
+    letter-spacing:.4px;
+    color:#f3f8ff;
+  }
+  .brand-badge{
+    display:inline-flex;
+    align-items:center;
+    gap:6px;
+    padding:2px 9px;
+    border-radius:var(--r-pill);
+    background:rgba(56, 189, 248, 0.1);
+    border:1px solid rgba(56, 189, 248, 0.25);
+    color:var(--cyan);
+    font-family:var(--font-mono);
+    font-size:10.5px;
+    letter-spacing:.9px;
+  }
+  .live-dot{
+    width:7px; height:7px; border-radius:50%;
+    background:var(--ok);
+    box-shadow:0 0 0 0 rgba(52, 211, 153, .65);
+    animation:pulseDot 2.4s infinite;
+  }
+  @keyframes pulseDot{
+    0%{box-shadow:0 0 0 0 rgba(52, 211, 153, .6)}
+    70%{box-shadow:0 0 0 8px rgba(52, 211, 153, 0)}
+    100%{box-shadow:0 0 0 0 rgba(52, 211, 153, 0)}
+  }
+
+  .meta-controls{display:flex; align-items:center; gap:10px; flex-wrap:wrap}
+  .sync-chip{
+    display:inline-flex;
+    align-items:center;
+    gap:6px;
+    padding:5px 10px;
+    border-radius:var(--r-pill);
+    background:rgba(7, 11, 20, 0.65);
+    border:1px solid var(--line);
+    color:var(--muted);
+    font-family:var(--font-mono);
+    font-size:11.5px;
+    font-variant-numeric:tabular-nums;
+  }
+
+  /* Banner */
+  .banner{
+    display:none;
+    margin-bottom:16px;
+    padding:13px 16px;
+    border-radius:var(--r-md);
+    background:linear-gradient(90deg, rgba(251, 113, 133, 0.16), rgba(251, 113, 133, 0.08));
+    border:1px solid var(--bad-line);
+    color:var(--bad-fg);
+    font-size:13px;
+    box-shadow:0 10px 26px -14px rgba(251, 113, 133, .45);
+  }
+  .banner.show{display:flex; align-items:flex-start; gap:10px}
+  .banner b{color:#fff}
+  .banner code{
+    background:rgba(7, 11, 20, .85);
+    border:1px solid rgba(251, 113, 133, .28);
+    border-radius:5px;
+    padding:1px 6px;
+    font-family:var(--font-mono);
+    font-size:12px;
+    color:#ffe4e6;
+  }
+
+  /* Buttons */
+  button{
+    font-family:inherit;
+    font-size:13px;
+    font-weight:500;
+    cursor:pointer;
+    border-radius:var(--r-sm);
+    border:1px solid var(--line);
+    background:var(--surface-2);
+    color:var(--text);
+    padding:7px 14px;
+    display:inline-flex;
+    align-items:center;
+    justify-content:center;
+    gap:6px;
+    transition:background .18s var(--ease), border-color .18s var(--ease), transform .12s var(--ease), box-shadow .18s var(--ease), filter .18s var(--ease);
+    white-space:nowrap;
+  }
+  button svg{width:14px; height:14px; flex:0 0 auto}
+  button:not(.primary):not(.emerald):not(.danger):not(.active):not(.switch):not(.clear-btn):hover:not(:disabled){
+    background:var(--surface-hover);
+    border-color:var(--line-strong);
+  }
+  button:focus-visible{outline:2px solid var(--cyan); outline-offset:2px}
+  button:active:not(:disabled){transform:translateY(1px)}
+  button:disabled{
+    color:rgba(234, 242, 251, 0.34);
+    background:rgba(20, 30, 52, 0.42);
+    border-color:rgba(148, 210, 255, 0.06);
+    cursor:not-allowed;
+    transform:none;
+    box-shadow:none;
+  }
+  button.primary{
+    background:linear-gradient(135deg, #0ea5e9 0%, #2563eb 100%);
+    border-color:rgba(125, 211, 252, 0.45);
+    color:#fff;
+    font-weight:600;
+    box-shadow:0 6px 18px -6px rgba(14, 165, 233, .65), inset 0 1px 0 rgba(255, 255, 255, .22);
+  }
+  button.primary:hover:not(:disabled){
+    filter:brightness(1.09);
+    border-color:rgba(186, 230, 253, 0.7);
+    box-shadow:0 8px 22px -6px rgba(56, 189, 248, .75);
+  }
+  button.emerald{
+    background:linear-gradient(135deg, #10b981 0%, #059669 100%);
+    border-color:rgba(110, 231, 183, 0.45);
+    color:#fff;
+    font-weight:600;
+    box-shadow:0 6px 18px -6px rgba(16, 185, 129, .55), inset 0 1px 0 rgba(255, 255, 255, .2);
+  }
+  button.emerald:hover:not(:disabled){filter:brightness(1.08)}
+  button.danger{
+    background:linear-gradient(135deg, #e11d48 0%, #be123c 100%);
+    border-color:rgba(253, 164, 175, 0.45);
+    color:#fff;
+    font-weight:600;
+    box-shadow:0 6px 18px -6px rgba(225, 29, 72, .55);
+  }
+  button.danger:hover:not(:disabled){filter:brightness(1.08)}
+  button.ghost{background:rgba(10, 16, 29, 0.35)}
+  button.sm{padding:5px 11px; font-size:12px; border-radius:8px}
+  button.is-spinning svg{animation:spin .75s linear infinite}
+  @keyframes spin{to{transform:rotate(360deg)}}
+
+  /* Switch toggle */
+  .switch{
+    display:inline-flex;
+    align-items:center;
+    gap:8px;
+    cursor:pointer;
+    user-select:none;
+    background:transparent;
+    border:none;
+    padding:2px;
+    font-family:inherit;
+    color:var(--muted);
+    font-size:12.5px;
+    box-shadow:none;
+  }
+  .switch:hover:not(:disabled){background:transparent; color:var(--text)}
+  .track{
+    width:40px; height:22px;
+    border-radius:var(--r-pill);
+    background:rgba(30, 44, 72, 0.9);
+    border:1px solid var(--line);
+    position:relative;
+    transition:background .22s var(--ease), border-color .22s var(--ease);
+  }
+  .track::after{
+    content:"";
+    position:absolute;
+    top:2px; left:2px;
+    width:16px; height:16px;
+    border-radius:50%;
+    background:#94a3b8;
+    box-shadow:0 2px 6px rgba(0, 0, 0, .45);
+    transition:left .22s var(--ease), background .22s var(--ease);
+  }
+  .switch:focus-visible{outline:none}
+  .switch:focus-visible .track{box-shadow:0 0 0 3px rgba(56, 189, 248, .28)}
+  .switch.on .track{background:rgba(16, 185, 129, 0.32); border-color:rgba(52, 211, 153, 0.55)}
+  .switch.on .track::after{left:20px; background:var(--ok)}
+  .switch.on{color:var(--text)}
+
+  /* Hero KPI Grid */
+  .kpis{
+    display:grid;
+    grid-template-columns:repeat(5, minmax(0, 1fr));
+    gap:14px;
+    margin-bottom:16px;
+  }
+  .kpi{
+    position:relative;
+    overflow:hidden;
+    border-radius:var(--r-lg);
+    padding:16px 18px 15px;
+    background:var(--surface);
+    backdrop-filter:blur(16px);
+    -webkit-backdrop-filter:blur(16px);
+    border:1px solid var(--line);
+    box-shadow:var(--shadow-card);
+    transition:border-color .22s var(--ease), transform .22s var(--ease);
+  }
+  .kpi:hover{border-color:var(--line-strong); transform:translateY(-1px)}
+  .kpi::before{
+    content:"";
+    position:absolute;
+    inset:0 0 auto 0;
+    height:2px;
+    background:linear-gradient(90deg, transparent, var(--kpi-accent, var(--line-strong)), transparent);
+    opacity:.85;
+  }
+  .kpi::after{
+    content:"";
+    position:absolute;
+    width:110px; height:110px;
+    right:-28px; top:-36px;
+    border-radius:50%;
+    background:radial-gradient(circle, var(--kpi-glow, rgba(56, 189, 248, .12)), transparent 70%);
+    pointer-events:none;
+  }
+  .kpi.ok{--kpi-accent:var(--ok); --kpi-glow:rgba(52, 211, 153, .16)}
+  .kpi.warn{--kpi-accent:var(--warn); --kpi-glow:rgba(245, 158, 11, .16)}
+  .kpi.info{--kpi-accent:var(--cyan); --kpi-glow:rgba(56, 189, 248, .18)}
+  .kpi.gold{--kpi-accent:var(--gold); --kpi-glow:rgba(251, 191, 36, .16)}
+  .kpi.lottery{--kpi-accent:#c084fc; --kpi-glow:rgba(192, 132, 252, .16)}
+  .kpi.dim{--kpi-accent:var(--dim); --kpi-glow:rgba(94, 113, 141, .12)}
+
+  .kpi-head{display:flex; align-items:center; justify-content:space-between; gap:8px}
+  .kpi-label{
+    font-size:12px;
+    color:var(--muted);
+    letter-spacing:.5px;
+    display:flex; align-items:center; gap:6px;
+  }
+  .kpi-icon{
+    width:26px; height:26px;
+    border-radius:8px;
+    display:inline-flex; align-items:center; justify-content:center;
+    background:rgba(255, 255, 255, .04);
+    border:1px solid rgba(255, 255, 255, .07);
+    color:var(--kpi-accent, var(--muted));
+  }
+  .kpi-icon svg{width:14px; height:14px}
+  .kpi-value{
+    margin-top:8px;
+    font-family:var(--font-display);
+    font-size:28px;
+    font-weight:700;
+    line-height:1.15;
+    letter-spacing:.2px;
+    font-variant-numeric:tabular-nums;
+    color:#f8fbff;
+  }
+  .kpi.gold .kpi-value{color:#fde68a}
+  .kpi-sub{
+    margin-top:8px;
+    display:flex;
+    align-items:center;
+    justify-content:space-between;
+    gap:8px;
+    font-size:12px;
+    color:var(--muted);
+    min-height:20px;
+  }
+  .cadence{display:inline-flex; align-items:center; gap:4px}
+  .cadence i{
+    display:block;
+    width:11px; height:4px;
+    border-radius:999px;
+    background:rgba(148, 210, 255, 0.16);
+    transition:background .25s var(--ease);
+  }
+  .cadence i.on{background:var(--cyan); box-shadow:0 0 8px rgba(56, 189, 248, .5)}
+
+  .radar-ring{position:relative; width:10px; height:10px; display:inline-block}
+  .radar-ring::before{
+    content:""; position:absolute; inset:0; border-radius:50%; background:var(--kpi-accent, var(--dim));
+  }
+  .kpi.ok .radar-ring::after{
+    content:""; position:absolute; inset:-4px; border-radius:50%;
+    border:1.5px solid var(--ok);
+    animation:radarPing 2s infinite;
+  }
+  @keyframes radarPing{0%{transform:scale(.7); opacity:.85}100%{transform:scale(1.8); opacity:0}}
+
+  /* Dual Engine Split Deck */
+  .cols{
+    display:grid;
+    grid-template-columns:1.08fr 1fr;
+    gap:14px;
+    margin-bottom:16px;
+  }
+  .card{
+    background:var(--surface);
+    backdrop-filter:blur(16px);
+    -webkit-backdrop-filter:blur(16px);
+    border:1px solid var(--line);
+    border-radius:var(--r-lg);
+    padding:18px 20px;
+    box-shadow:var(--shadow-card);
+  }
+  .card-head{
+    display:flex;
+    align-items:center;
+    justify-content:space-between;
+    gap:12px;
+    margin-bottom:14px;
+    flex-wrap:wrap;
+  }
+  .card-title{
+    margin:0;
+    font-family:var(--font-display);
+    font-size:15px;
+    font-weight:700;
+    letter-spacing:.3px;
+    display:flex;
+    align-items:center;
+    gap:9px;
+    color:#f3f8ff;
+  }
+  .card-title .accent-bar{
+    width:3px; height:15px; border-radius:999px;
+    background:linear-gradient(180deg, var(--cyan), var(--ok));
+  }
+  .card-sub-tag{
+    font-family:var(--font-mono);
+    font-size:11.5px;
+    color:var(--muted);
+    padding:3px 9px;
+    border-radius:var(--r-pill);
+    background:rgba(7, 11, 20, 0.55);
+    border:1px solid var(--line);
+  }
+
+  /* Telemetry KV Grid */
+  .kv-grid{
+    display:grid;
+    grid-template-columns:repeat(2, minmax(0, 1fr));
+    gap:8px;
+    margin-bottom:10px;
+  }
+  .kv{
+    padding:9px 11px;
+    border-radius:var(--r-sm);
+    background:rgba(7, 11, 20, 0.52);
+    border:1px solid rgba(148, 210, 255, 0.08);
+    display:flex;
+    flex-direction:column;
+    gap:3px;
+    min-width:0;
+  }
+  .kv.full{grid-column:1 / -1}
+  .kv .k{font-size:11.5px; color:var(--dim); letter-spacing:.3px}
+  .kv .v{font-size:13px; color:var(--text); font-variant-numeric:tabular-nums; overflow:hidden; text-overflow:ellipsis; white-space:nowrap}
+
+  /* Schedule bar */
+  .schedule-box{
+    padding:10px 12px;
+    border-radius:var(--r-sm);
+    background:rgba(7, 11, 20, 0.58);
+    border:1px solid rgba(148, 210, 255, 0.1);
+    display:flex;
+    align-items:center;
+    justify-content:space-between;
+    gap:12px;
+    flex-wrap:wrap;
+    margin-bottom:12px;
+  }
+  .schedule-box .label-col{display:flex; flex-direction:column; gap:2px}
+  .schedule-box .label-col .title{font-size:12.5px; color:var(--text); font-weight:500}
+  .schedule-box .label-col .hint{font-size:11.5px; color:var(--dim)}
+  .field{display:flex; flex-direction:column; align-items:flex-end; gap:5px}
+  .field-controls{display:inline-flex; align-items:center; gap:8px}
+  input[type=time]{
+    height:34px; width:118px;
+    padding:5px 10px;
+    background:var(--field);
+    border:1px solid var(--line);
+    border-radius:8px;
+    color:var(--text);
+    font-family:var(--font-mono);
+    font-size:13px;
+    outline:none;
+    font-variant-numeric:tabular-nums;
+    color-scheme:dark;
+    transition:border-color .16s var(--ease), box-shadow .16s var(--ease);
+  }
+  input[type=time]:hover{border-color:var(--line-strong)}
+  input[type=time]:focus{border-color:var(--cyan); box-shadow:0 0 0 3px rgba(56, 189, 248, .2)}
+  input[type=time].invalid{border-color:var(--bad); box-shadow:0 0 0 3px rgba(251, 113, 133, .2); background:rgba(251, 113, 133, .08)}
+  input[type=time].valid{border-color:var(--ok); box-shadow:0 0 0 3px rgba(52, 211, 153, .2)}
+  input[type=time]:disabled{opacity:.55; cursor:not-allowed}
+  input[type=time]::-webkit-calendar-picker-indicator{filter:invert(1); opacity:.72; cursor:pointer}
+  input[type=time]::-webkit-calendar-picker-indicator:hover{opacity:1}
+  .field-msg{
+    display:none;
+    font-size:11.5px;
+    line-height:1.35;
+    color:var(--muted);
+    align-items:center;
+    gap:5px;
+    transition:opacity .25s var(--ease);
+  }
+  .field-msg::before{content:""; width:6px; height:6px; border-radius:50%; background:currentColor}
+  .field-msg.show{display:flex}
+  .field-msg.err{color:var(--bad-fg)}
+  .field-msg.ok{color:var(--ok-fg)}
+  .field-msg.leaving{opacity:0}
+
+  /* Auto-buy master strip */
+  .autobuy-strip{
+    padding:11px 12px;
+    border-radius:var(--r-sm);
+    background:rgba(7, 11, 20, 0.58);
+    border:1px solid rgba(148, 210, 255, 0.1);
+    margin-bottom:12px;
+  }
+  .autobuy-top{display:flex; align-items:center; justify-content:space-between; gap:10px; flex-wrap:wrap}
+  .autobuy-info{display:flex; align-items:center; gap:8px}
+  .autobuy-title{font-size:12.5px; font-weight:600; color:var(--text)}
+  .autobuy-count{font-family:var(--font-mono); font-size:12px; color:var(--cyan)}
+  .autobuy-actions{display:flex; align-items:center; gap:6px}
+  .progress-track{
+    margin-top:8px;
+    height:4px;
+    border-radius:999px;
+    background:rgba(148, 210, 255, 0.1);
+    overflow:hidden;
+  }
+  .progress-fill{
+    height:100%;
+    width:0%;
+    border-radius:999px;
+    background:linear-gradient(90deg, var(--cyan), var(--ok));
+    transition:width .35s var(--ease);
+  }
+  .autobuy-hint{margin-top:6px; font-size:11.5px; color:var(--dim)}
+
+  .action-bar{display:flex; align-items:center; gap:8px; flex-wrap:wrap; margin-bottom:14px}
+
+  /* Terminal Log Box */
+  .term{
+    border-radius:var(--r-sm);
+    background:rgba(5, 9, 17, 0.92);
+    border:1px solid rgba(148, 210, 255, 0.11);
+    overflow:hidden;
+  }
+  .term-head{
+    display:flex;
+    align-items:center;
+    justify-content:space-between;
+    padding:6px 11px;
+    background:rgba(14, 22, 39, 0.85);
+    border-bottom:1px solid rgba(148, 210, 255, 0.08);
+    font-family:var(--font-mono);
+    font-size:11px;
+    color:var(--dim);
+  }
+  .term-dots{display:inline-flex; align-items:center; gap:5px}
+  .term-dots span{width:7px; height:7px; border-radius:50%; background:rgba(143, 163, 191, .28)}
+  .term-dots span:nth-child(1){background:rgba(251, 113, 133, .65)}
+  .term-dots span:nth-child(2){background:rgba(251, 191, 36, .65)}
+  .term-dots span:nth-child(3){background:rgba(52, 211, 153, .65)}
+  .log-body{
+    margin:0;
+    padding:10px 12px;
+    font-family:var(--font-mono);
+    font-size:11.5px;
+    line-height:1.72;
+    color:#9fb4ce;
+    max-height:152px;
+    overflow:auto;
+    white-space:pre-wrap;
+    word-break:break-all;
+  }
+  .log-ts{color:#60a5fa}
+  .log-ok{color:#6ee7b7}
+  .log-warn{color:#fcd34d}
+  .log-bad{color:#fda4af}
+
+  /* Pills */
+  .pill{
+    display:inline-flex;
+    align-items:center;
+    gap:6px;
+    padding:3px 10px;
+    border-radius:var(--r-pill);
+    font-size:11.5px;
+    font-weight:600;
+    line-height:1.35;
+    white-space:nowrap;
+  }
+  .pill .dot{width:6px; height:6px; border-radius:50%; background:currentColor}
+  .pill.ok{background:var(--ok-soft); color:var(--ok-fg); border:1px solid var(--ok-line)}
+  .pill.warn{background:var(--warn-soft); color:var(--warn-fg); border:1px solid var(--warn-line)}
+  .pill.bad{background:var(--bad-soft); color:var(--bad-fg); border:1px solid var(--bad-line)}
+  .pill.info{background:var(--cyan-soft); color:#7dd3fc; border:1px solid var(--cyan-line)}
+  .pill.off{background:var(--muted-soft); color:var(--muted); border:1px solid var(--muted-line)}
+
+  /* Lottery Center */
+  .lottery-center{position:relative; overflow:hidden; --lottery-accent:#c084fc}
+  .lottery-center::before{
+    content:""; position:absolute; width:260px; height:260px; right:-90px; top:-150px;
+    border-radius:50%; background:radial-gradient(circle, rgba(192,132,252,.12), transparent 70%); pointer-events:none;
+  }
+  .lottery-toolbar{
+    position:relative; display:flex; align-items:center; justify-content:space-between; gap:16px; flex-wrap:wrap;
+    padding:13px 14px; border:1px solid rgba(192,132,252,.18); border-radius:var(--r-md);
+    background:linear-gradient(105deg, rgba(192,132,252,.08), rgba(7,11,20,.52) 58%);
+  }
+  .lottery-balance{display:flex; align-items:center; gap:10px; min-width:0; flex-wrap:wrap}
+  .lottery-balance .label{font-size:12px; color:var(--muted)}
+  .lottery-balance strong{font-family:var(--font-display); font-size:25px; line-height:1; color:#e9d5ff; font-variant-numeric:tabular-nums}
+  .lottery-controls{display:flex; align-items:center; justify-content:flex-end; gap:8px; flex-wrap:wrap}
+  .lottery-count-label{display:inline-flex; align-items:center; gap:7px; font-size:12px; color:var(--muted)}
+  .lottery-count-label input{
+    width:72px; height:35px; padding:5px 8px; color:var(--text); background:var(--field);
+    border:1px solid var(--line-strong); border-radius:8px; outline:none; font:600 14px var(--font-mono);
+  }
+  .lottery-count-label input:focus{border-color:var(--lottery-accent); box-shadow:0 0 0 3px rgba(192,132,252,.15)}
+  .lottery-count-label input:disabled{opacity:.55}
+  .lottery-help{margin:8px 2px 13px; color:var(--dim); font-size:11.5px; line-height:1.6}
+  .lottery-progress{
+    margin-bottom:13px; padding:10px 12px; border-radius:var(--r-sm);
+    background:rgba(7,11,20,.56); border:1px solid var(--line);
+  }
+  .lottery-progress-head{display:flex; justify-content:space-between; gap:10px; margin-bottom:8px; font-size:12px; color:var(--muted)}
+  .lottery-progress-track{height:5px; overflow:hidden; border-radius:99px; background:rgba(148,210,255,.1)}
+  .lottery-progress-bar{height:100%; width:0; border-radius:inherit; background:linear-gradient(90deg,#7c3aed,#c084fc,#67e8f9); transition:width .3s var(--ease)}
+  .lottery-tabs{display:flex; align-items:center; gap:4px; margin-bottom:13px; border-bottom:1px solid var(--line)}
+  .lottery-tab{
+    appearance:none; display:inline-flex; align-items:center; gap:6px; padding:8px 12px 10px; margin:0;
+    color:var(--muted); background:transparent; border:0; border-bottom:2px solid transparent; border-radius:0;
+    box-shadow:none; font-size:12.5px; cursor:pointer;
+  }
+  .lottery-tab:hover{color:var(--text); background:rgba(192,132,252,.05); transform:none}
+  .lottery-tab.active{color:#e9d5ff; border-bottom-color:var(--lottery-accent)}
+  .lottery-tab .count{padding:1px 6px; border-radius:99px; background:rgba(143,163,191,.1); color:var(--dim); font:10.5px var(--font-mono)}
+  .lottery-tab.active .count{background:rgba(192,132,252,.14); color:#e9d5ff}
+  .lottery-official{margin-left:auto; padding-bottom:7px; color:var(--cyan); font-size:11.5px; text-decoration:none}
+  .lottery-official:hover{text-decoration:underline}
+  .prize-grid{display:grid; grid-template-columns:repeat(4,minmax(0,1fr)); gap:10px}
+  .prize-card{
+    min-width:0; padding:12px; display:flex; align-items:center; gap:11px;
+    border:1px solid var(--line); border-radius:var(--r-md); background:rgba(7,11,20,.44);
+    transition:border-color .18s var(--ease), background .18s var(--ease);
+  }
+  .prize-card:hover{border-color:rgba(192,132,252,.3); background:rgba(192,132,252,.055)}
+  .prize-card .thumb{width:56px; height:56px; flex:0 0 56px; border-radius:11px; font-size:13px}
+  .prize-text{min-width:0}
+  .prize-name{font-size:13px; font-weight:600; color:#f3f8ff; overflow:hidden; text-overflow:ellipsis; white-space:nowrap}
+  .prize-meta{margin-top:4px; color:var(--muted); font-size:11px; overflow:hidden; text-overflow:ellipsis; white-space:nowrap}
+  .prize-cell{display:flex; align-items:center; gap:10px; min-width:220px}
+  .prize-cell .thumb{width:40px; height:40px; flex:0 0 40px; border-radius:9px}
+  .prize-cell-name{color:var(--text); font-size:12.5px}
+  .win-id{margin-top:2px; color:var(--dim); font:10.5px var(--font-mono); letter-spacing:.1px}
+  .lottery-results{display:flex; flex-direction:column; gap:7px; max-height:390px; overflow-y:auto}
+  .result-row{display:flex; align-items:center; gap:10px; padding:8px 10px; border:1px solid var(--line); border-radius:var(--r-sm); background:rgba(7,11,20,.38)}
+  .result-row .thumb{width:36px; height:36px; flex:0 0 36px; border-radius:8px}
+  .result-index{width:27px; color:var(--dim); font:11px var(--font-mono); text-align:right; flex:0 0 auto}
+  .result-name{flex:1; min-width:0; color:var(--text); font-size:12.5px}
+  .result-status{font-size:11px; padding:2px 7px; border-radius:99px}
+  .result-status.win{color:var(--ok-fg); background:var(--ok-soft); border:1px solid var(--ok-line)}
+  .result-status.no_win{color:var(--muted); background:var(--muted-soft); border:1px solid var(--muted-line)}
+  .result-points{color:var(--gold); font-size:11px}
+  .lottery-pager{display:flex; align-items:center; justify-content:flex-end; gap:9px; margin-top:12px; color:var(--muted); font-size:11.5px}
+  .lottery-empty{padding:28px 12px; text-align:center; color:var(--dim); font-size:12px}
+  .lottery-error{color:var(--bad-fg)}
+  @media (max-width:960px){
+    .prize-grid{grid-template-columns:repeat(2,minmax(0,1fr))}
+    .lottery-controls{justify-content:flex-start}
+  }
+  @media (max-width:600px){
+    .lottery-toolbar{align-items:flex-start}
+    .lottery-controls{width:100%; justify-content:flex-start}
+    .lottery-official{width:100%; margin-left:0; padding:5px 10px}
+    .lottery-tab{padding-left:8px; padding-right:8px}
+    .prize-grid{gap:8px}
+    .prize-card{padding:9px; gap:8px}
+    .prize-card .thumb{width:42px; height:42px; flex-basis:42px}
+    .prize-name{font-size:12px}
+  }
+
+  /* Watchlist Table */
+  .table-wrap{overflow-x:auto; border-radius:var(--r-sm)}
+  table{width:100%; border-collapse:collapse}
+  th{
+    text-align:left;
+    color:var(--dim);
+    font-size:11.5px;
+    font-weight:600;
+    letter-spacing:.4px;
+    padding:9px 12px;
+    border-bottom:1px solid var(--line);
+    white-space:nowrap;
+  }
+  td{
+    padding:12px;
+    border-bottom:1px solid rgba(148, 210, 255, 0.07);
+    vertical-align:middle;
+  }
+  tbody tr{transition:background .16s var(--ease)}
+  tbody tr:last-child td{border-bottom:0}
+  tbody tr:hover{background:rgba(56, 189, 248, 0.05)}
+
+  .goods-cell{display:flex; align-items:center; gap:12px; min-width:210px}
+  .thumb{
+    width:46px; height:46px;
+    border-radius:10px;
+    object-fit:cover;
+    background:linear-gradient(135deg, #16233b, #0e1627);
+    border:1px solid rgba(148, 210, 255, 0.14);
+    flex:0 0 auto;
+    display:flex; align-items:center; justify-content:center;
+    color:var(--muted);
+    font-family:var(--font-display);
+    font-size:13px;
+    font-weight:600;
+  }
+  .thumb.lg{width:54px; height:54px; border-radius:12px}
+  .ginfo{min-width:0; display:flex; flex-direction:column; gap:3px}
+  .gname{
+    color:var(--text);
+    text-decoration:none;
+    font-size:13.5px;
+    font-weight:500;
+    overflow:hidden;
+    text-overflow:ellipsis;
+    white-space:nowrap;
+    max-width:330px;
+    display:inline-flex;
+    align-items:center;
+    gap:5px;
+  }
+  .gname:hover{color:var(--cyan)}
+  .gid{
+    font-family:var(--font-mono);
+    font-size:11px;
+    color:var(--dim);
+  }
+  .stock-meter{display:flex; flex-direction:column; gap:5px; min-width:96px}
+  .stock-num{font-family:var(--font-mono); font-size:12.5px; font-variant-numeric:tabular-nums}
+  .meter-bar{height:4px; border-radius:999px; background:rgba(148, 210, 255, 0.12); overflow:hidden}
+  .meter-fill{height:100%; border-radius:999px; background:var(--cyan); transition:width .3s var(--ease)}
+  .meter-fill.ok{background:var(--ok)}
+  .meter-fill.warn{background:var(--warn)}
+  .cost-tag{
+    font-family:var(--font-display);
+    font-size:13.5px;
+    font-weight:600;
+    color:var(--gold);
+    font-variant-numeric:tabular-nums;
+    white-space:nowrap;
+  }
+  .cost-tag.free{color:var(--ok-fg)}
+  .cost-tag.coin{color:#7dd3fc}
+
+  .empty-state{
+    padding:34px 16px;
+    text-align:center;
+    color:var(--muted);
+    font-size:13px;
+  }
+  .empty-state b{color:var(--text)}
+
+  /* Catalog Toolbar & Cards */
+  .toolbar{
+    display:flex;
+    align-items:center;
+    justify-content:space-between;
+    gap:12px;
+    flex-wrap:wrap;
+    margin-bottom:14px;
+  }
+  .toolbar-left{display:flex; align-items:center; gap:10px; flex-wrap:wrap; flex:1 1 auto}
+  .search-wrap{
+    position:relative;
+    display:flex;
+    align-items:center;
+    width:260px;
+    max-width:100%;
+  }
+  .search-wrap svg{
+    position:absolute;
+    left:11px;
+    width:14px; height:14px;
+    color:var(--dim);
+    pointer-events:none;
+  }
+  input[type=search]{
+    width:100%;
+    height:34px;
+    background:var(--field);
+    border:1px solid var(--line);
+    color:var(--text);
+    border-radius:var(--r-sm);
+    padding:6px 30px 6px 32px;
+    font-family:inherit;
+    font-size:13px;
+    outline:none;
+    transition:border-color .16s var(--ease), box-shadow .16s var(--ease);
+  }
+  input[type=search]::-webkit-search-cancel-button{display:none}
+  input[type=search]:hover{border-color:var(--line-strong)}
+  input[type=search]:focus{border-color:var(--cyan); box-shadow:0 0 0 3px rgba(56, 189, 248, .2)}
+  .clear-btn{
+    position:absolute;
+    right:6px;
+    width:22px; height:22px;
+    padding:0;
+    border-radius:6px;
+    border:none;
+    background:transparent;
+    color:var(--dim);
+    display:none;
+  }
+  .clear-btn.show{display:inline-flex}
+  .clear-btn:hover:not(:disabled){background:rgba(148, 210, 255, .12); color:var(--text)}
+
+  .filter-pills{display:inline-flex; align-items:center; gap:6px; flex-wrap:wrap}
+  .f-pill{
+    padding:5px 12px;
+    border-radius:var(--r-pill);
+    background:rgba(7, 11, 20, 0.55);
+    border:1px solid var(--line);
+    color:var(--muted);
+    font-size:12px;
+    font-weight:500;
+  }
+  .f-pill:hover:not(:disabled){color:var(--text); border-color:var(--line-strong)}
+  .f-pill.active{
+    background:rgba(56, 189, 248, 0.16);
+    border-color:rgba(56, 189, 248, 0.45);
+    color:#bae6fd;
+  }
+  .catalog-count{
+    font-family:var(--font-mono);
+    font-size:12px;
+    color:var(--muted);
+  }
+
+  .grid{
+    display:grid;
+    grid-template-columns:repeat(auto-fill, minmax(238px, 1fr));
+    gap:12px;
+    max-height:500px;
+    overflow:auto;
+    padding-right:4px;
+  }
+  .gcard{
+    background:rgba(15, 24, 42, 0.72);
+    border:1px solid var(--line);
+    border-radius:var(--r-md);
+    padding:13px;
+    display:flex;
+    flex-direction:column;
+    gap:10px;
+    transition:border-color .18s var(--ease), transform .18s var(--ease), background .18s var(--ease);
+  }
+  .gcard:hover{
+    border-color:rgba(56, 189, 248, 0.34);
+    background:rgba(21, 33, 56, 0.85);
+    transform:translateY(-2px);
+  }
+  .gcard.is-instock{border-color:rgba(52, 211, 153, 0.24)}
+  .gcard-top{display:flex; gap:11px; align-items:flex-start}
+  .gcard-title{
+    font-size:13px;
+    font-weight:500;
+    line-height:1.42;
+    color:var(--text);
+    display:-webkit-box;
+    -webkit-line-clamp:2;
+    -webkit-box-orient:vertical;
+    overflow:hidden;
+    min-height:37px;
+  }
+  .gcard-meta{display:flex; align-items:center; justify-content:space-between; gap:8px}
+  .gcard-remain{font-family:var(--font-mono); font-size:11.5px; color:var(--muted)}
+  .gcard-foot{
+    margin-top:auto;
+    padding-top:8px;
+    border-top:1px dashed rgba(148, 210, 255, 0.1);
+    display:flex;
+    align-items:center;
+    justify-content:space-between;
+    gap:8px;
+  }
+  .gcard-btns{display:flex; align-items:center; gap:6px}
+
+  /* Toast */
+  #toast{
+    position:fixed;
+    left:50%;
+    bottom:26px;
+    transform:translate(-50%, 18px);
+    opacity:0;
+    pointer-events:none;
+    display:inline-flex;
+    align-items:center;
+    gap:9px;
+    background:rgba(13, 21, 38, 0.94);
+    backdrop-filter:blur(14px);
+    border:1px solid var(--line-strong);
+    color:var(--text);
+    padding:10px 18px;
+    border-radius:var(--r-pill);
+    font-size:13px;
+    box-shadow:0 16px 38px rgba(0, 0, 0, .65);
+    transition:opacity .22s var(--ease), transform .22s var(--ease);
+    z-index:240;
+    max-width:86vw;
+  }
+  #toast::before{content:""; width:7px; height:7px; border-radius:50%; background:var(--cyan); flex:0 0 auto}
+  #toast.show{opacity:1; transform:translate(-50%, 0)}
+  #toast.ok{border-color:var(--ok-line)}
+  #toast.ok::before{background:var(--ok)}
+  #toast.err{border-color:var(--bad-line)}
+  #toast.err::before{background:var(--bad)}
+
+  /* Glass Modal & Stopped Overlay */
+  .modal-backdrop{
+    position:fixed;
+    inset:0;
+    z-index:210;
+    display:none;
+    align-items:center;
+    justify-content:center;
+    padding:20px;
+    background:rgba(4, 7, 14, 0.76);
+    backdrop-filter:blur(8px);
+    -webkit-backdrop-filter:blur(8px);
+  }
+  .modal-backdrop.show{display:flex}
+  .modal-card{
+    width:100%;
+    max-width:440px;
+    background:linear-gradient(180deg, rgba(18, 28, 49, 0.96), rgba(11, 18, 32, 0.98));
+    border:1px solid var(--line-strong);
+    border-radius:var(--r-xl);
+    padding:22px 24px 20px;
+    box-shadow:0 28px 70px rgba(0, 0, 0, .75), inset 0 1px 0 rgba(255, 255, 255, .08);
+    animation:riseIn .2s var(--ease);
+  }
+  .modal-head{display:flex; align-items:flex-start; gap:12px; margin-bottom:12px}
+  .modal-badge{
+    width:36px; height:36px;
+    border-radius:10px;
+    flex:0 0 auto;
+    display:flex; align-items:center; justify-content:center;
+    background:var(--warn-soft);
+    border:1px solid var(--warn-line);
+    color:var(--warn-fg);
+  }
+  .modal-badge.danger{background:var(--bad-soft); border-color:var(--bad-line); color:var(--bad-fg)}
+  .modal-badge.info{background:var(--cyan-soft); border-color:var(--cyan-line); color:var(--cyan)}
+  .modal-badge svg{width:18px; height:18px}
+  .modal-title{font-family:var(--font-display); font-size:16px; font-weight:700; color:#fff; margin:0 0 3px}
+  .modal-sub{font-size:13px; color:var(--muted); line-height:1.5}
+  .modal-list{
+    margin:12px 0 18px;
+    padding:11px 14px;
+    border-radius:var(--r-sm);
+    background:rgba(6, 10, 19, 0.72);
+    border:1px solid var(--line);
+    list-style:none;
+    display:flex;
+    flex-direction:column;
+    gap:7px;
+    font-size:12.5px;
+    color:#cbd5e1;
+  }
+  .modal-list li{display:flex; align-items:flex-start; gap:8px}
+  .modal-list li::before{
+    content:"";
+    width:5px; height:5px;
+    border-radius:50%;
+    background:var(--cyan);
+    margin-top:7px;
+    flex:0 0 auto;
+  }
+  .modal-actions{display:flex; justify-content:flex-end; gap:9px}
+
+  #overlay{
+    position:fixed;
+    inset:0;
+    z-index:220;
+    display:none;
+    align-items:center;
+    justify-content:center;
+    padding:20px;
+    background:rgba(4, 7, 14, 0.88);
+    backdrop-filter:blur(8px);
+  }
+  #overlay.show{display:flex}
+  .ov-card{
+    max-width:420px;
+    background:var(--surface-solid);
+    border:1px solid var(--line-strong);
+    border-radius:var(--r-xl);
+    padding:30px 36px;
+    text-align:center;
+    box-shadow:0 24px 64px rgba(0, 0, 0, .75);
+  }
+  .ov-title{font-family:var(--font-display); font-size:18px; font-weight:700; margin-bottom:10px}
+  .ov-text{color:var(--muted); font-size:13px; line-height:1.85}
+  .ov-text b{color:var(--cyan)}
+
+  .muted{color:var(--muted)}
+  .dim{color:var(--dim)}
+  .num{font-variant-numeric:tabular-nums}
+
+  /* First-run / Account Login Gate */
+  .auth-gate{
+    position:relative;
+    z-index:1;
+    min-height:100vh;
+    display:flex;
+    align-items:center;
+    justify-content:center;
+    padding:24px 16px 40px;
+  }
+  .auth-card{
+    width:100%;
+    max-width:560px;
+    background:linear-gradient(180deg, rgba(16, 25, 45, 0.92), rgba(10, 16, 30, 0.95));
+    backdrop-filter:blur(20px);
+    -webkit-backdrop-filter:blur(20px);
+    border:1px solid var(--line-strong);
+    border-radius:var(--r-xl);
+    padding:28px 30px 24px;
+    box-shadow:0 28px 72px -18px rgba(0, 0, 0, .85), inset 0 1px 0 rgba(255, 255, 255, .08);
+    animation:riseIn .35s var(--ease) both;
+  }
+  .auth-head{
+    display:flex;
+    align-items:flex-start;
+    gap:14px;
+    margin-bottom:18px;
+  }
+  .auth-logo{width:46px; height:46px; flex:0 0 auto; filter:drop-shadow(0 6px 16px rgba(56, 189, 248, .32))}
+  .auth-head-text{min-width:0; flex:1}
+  .auth-badge-row{display:flex; align-items:center; gap:8px; flex-wrap:wrap; margin-bottom:6px}
+  .auth-reason{
+    display:inline-flex;
+    align-items:center;
+    gap:6px;
+    padding:2px 10px;
+    border-radius:var(--r-pill);
+    font-size:11px;
+    font-weight:600;
+    background:var(--cyan-soft);
+    border:1px solid var(--cyan-line);
+    color:var(--cyan);
+  }
+  .auth-reason.warn{background:var(--warn-soft); border-color:var(--warn-line); color:var(--warn-fg)}
+  .auth-title{
+    font-family:var(--font-display);
+    font-size:20px;
+    font-weight:700;
+    color:#f4f8ff;
+    margin:0 0 4px;
+    letter-spacing:.3px;
+  }
+  .auth-sub{font-size:13px; color:var(--muted); line-height:1.55; margin:0}
+
+  .auth-steps{
+    display:grid;
+    grid-template-columns:repeat(3, minmax(0, 1fr));
+    gap:10px;
+    margin-bottom:18px;
+  }
+  .auth-step{
+    padding:10px 11px;
+    border-radius:var(--r-md);
+    background:rgba(7, 11, 20, 0.65);
+    border:1px solid var(--line);
+    display:flex;
+    flex-direction:column;
+    gap:4px;
+  }
+  .auth-step-num{
+    font-family:var(--font-mono);
+    font-size:10.5px;
+    color:var(--cyan);
+    letter-spacing:.6px;
+  }
+  .auth-step-txt{font-size:12px; color:#d7e4f5; line-height:1.4}
+
+  .auth-primary-box{
+    display:flex;
+    flex-direction:column;
+    gap:10px;
+    margin-bottom:14px;
+  }
+  .auth-btn-lg{
+    width:100%;
+    padding:12px 18px;
+    font-size:14.5px;
+    border-radius:var(--r-md);
+  }
+  .auth-hint{
+    font-size:12px;
+    color:var(--muted);
+    text-align:center;
+  }
+
+  .auth-live{
+    display:flex;
+    align-items:center;
+    justify-content:space-between;
+    gap:12px;
+    padding:11px 14px;
+    border-radius:var(--r-md);
+    background:rgba(56, 189, 248, 0.09);
+    border:1px solid var(--cyan-line);
+    margin-bottom:14px;
+    font-size:12.5px;
+    color:#dceeff;
+  }
+  .auth-live.ok{background:var(--ok-soft); border-color:var(--ok-line); color:var(--ok-fg)}
+  .auth-live.err{background:var(--bad-soft); border-color:var(--bad-line); color:var(--bad-fg)}
+  .auth-live-left{display:flex; align-items:center; gap:10px; min-width:0}
+  .auth-spinner{
+    width:15px; height:15px;
+    border-radius:50%;
+    border:2px solid rgba(56, 189, 248, 0.25);
+    border-top-color:var(--cyan);
+    animation:spin .8s linear infinite;
+    flex:0 0 auto;
+  }
+  .auth-live.ok .auth-spinner, .auth-live.err .auth-spinner{display:none}
+  .auth-live-dot{
+    width:8px; height:8px; border-radius:50%;
+    background:currentColor;
+    display:none;
+    flex:0 0 auto;
+  }
+  .auth-live.ok .auth-live-dot, .auth-live.err .auth-live-dot{display:block}
+
+  .auth-switch-actions{
+    display:flex;
+    gap:10px;
+    justify-content:flex-end;
+    margin-bottom:14px;
+  }
+
+  .auth-manual{
+    border:1px solid var(--line);
+    border-radius:var(--r-md);
+    background:rgba(6, 10, 19, 0.56);
+    padding:10px 14px;
+    margin-bottom:16px;
+  }
+  .auth-manual summary{
+    cursor:pointer;
+    font-size:12.5px;
+    font-weight:500;
+    color:var(--muted);
+    user-select:none;
+    list-style:none;
+    display:flex;
+    align-items:center;
+    justify-content:space-between;
+  }
+  .auth-manual summary::-webkit-details-marker{display:none}
+  .auth-manual summary::after{content:"展开 ▾"; font-size:11.5px; color:var(--dim)}
+  .auth-manual[open] summary::after{content:"收起 ▴"}
+  .auth-manual-body{
+    margin-top:12px;
+    display:flex;
+    flex-direction:column;
+    gap:10px;
+  }
+  .auth-field-label{font-size:12px; color:var(--muted); margin-bottom:4px; display:block}
+  .auth-textarea, .auth-input{
+    width:100%;
+    background:var(--field);
+    border:1px solid var(--line);
+    border-radius:var(--r-sm);
+    color:var(--text);
+    font-family:var(--font-mono);
+    font-size:12px;
+    padding:9px 11px;
+    outline:none;
+    transition:border-color .18s var(--ease);
+  }
+  .auth-textarea{min-height:72px; resize:vertical}
+  .auth-textarea:focus, .auth-input:focus{border-color:var(--cyan)}
+  .auth-pair{display:grid; grid-template-columns:1fr 1fr; gap:10px}
+
+  .auth-foot{
+    display:flex;
+    align-items:center;
+    justify-content:space-between;
+    gap:10px;
+    padding-top:12px;
+    border-top:1px dashed rgba(148, 210, 255, 0.12);
+    font-size:11.5px;
+    color:var(--dim);
+  }
+  .account-chip{
+    font-family:var(--font-mono);
+    font-size:11.5px;
+    color:#cfe4fb;
+  }
+  .banner-actions{margin-left:auto; flex:0 0 auto}
+
+  @media (max-width:600px){
+    .auth-card{padding:20px 18px 18px}
+    .auth-steps{grid-template-columns:1fr}
+    .auth-pair{grid-template-columns:1fr}
+  }
+
+  @media (max-width:960px){
+    .kpis{grid-template-columns:repeat(2, minmax(0, 1fr))}
+    .cols{grid-template-columns:1fr}
+    .gname{max-width:220px}
+  }
+  @media (max-width:600px){
+    .wrap{padding:12px 12px 52px}
+    .topbar{position:static; padding:12px}
+    .kpis{grid-template-columns:1fr}
+    .kv-grid{grid-template-columns:1fr}
+    .search-wrap{width:100%}
+    .gname{max-width:155px}
+  }
+</style>
+</head>
+<body>
+<section class="auth-gate" id="authGate" hidden aria-label="创想云账户登录引导">
+  <div class="auth-card">
+    <div class="auth-head">
+      <svg class="auth-logo" viewBox="0 0 64 64" fill="none" xmlns="http://www.w3.org/2000/svg" aria-hidden="true">
+        <rect x="1.5" y="1.5" width="61" height="61" rx="15" fill="#0d172c" stroke="rgba(125,211,252,0.34)" stroke-width="1.5"/>
+        <ellipse cx="32" cy="32" rx="22" ry="10.5" transform="rotate(-24 32 32)" stroke="#38BDF8" stroke-opacity="0.72" stroke-width="1.6"/>
+        <polygon points="32,14 46,22 32,30 18,22" fill="#38BDF8"/>
+        <polygon points="18,22 32,30 32,46 18,38" fill="#2563EB"/>
+        <polygon points="46,22 32,30 32,46 46,38" fill="#0EA5E9"/>
+        <circle cx="46" cy="45" r="9.5" fill="#10B981" stroke="#090E1A" stroke-width="1.8"/>
+        <path d="M41.8 45.2L44.7 48.1L50.4 42.1" stroke="#FFFFFF" stroke-width="2.3" stroke-linecap="round" stroke-linejoin="round"/>
+      </svg>
+      <div class="auth-head-text">
+        <div class="auth-badge-row">
+          <span class="brand-badge"><span class="live-dot"></span>CREALITY CLOUD</span>
+          <span class="auth-reason" id="authReasonBadge">首次使用引导</span>
+        </div>
+        <h1 class="auth-title">欢迎使用创想云自动化控制台</h1>
+        <p class="auth-sub" id="authSubtitle">首次打开请先登录您的 crealitycloud.cn 账户，登录完成后将自动保存本地凭证并跳转到主控制台。</p>
+      </div>
+    </div>
+
+    <div class="auth-steps">
+      <div class="auth-step">
+        <span class="auth-step-num">STEP 01</span>
+        <span class="auth-step-txt">点击下方按钮打开创想云官方页面</span>
+      </div>
+      <div class="auth-step">
+        <span class="auth-step-num">STEP 02</span>
+        <span class="auth-step-txt">使用手机号、密码或微信扫码登录</span>
+      </div>
+      <div class="auth-step">
+        <span class="auth-step-num">STEP 03</span>
+        <span class="auth-step-txt">自动识别登录态并进入主 UI 界面</span>
+      </div>
+    </div>
+
+    <div class="auth-primary-box">
+      <button type="button" class="primary auth-btn-lg" id="btnBrowserLogin">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M15 3h4a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2h-4"/><polyline points="10 17 15 12 10 7"/><line x1="15" y1="12" x2="3" y2="12"/></svg>
+        <span>打开创想云登录窗口</span>
+      </button>
+      <div class="auth-hint" id="authBrowserHint">正在检测本机浏览器…</div>
+    </div>
+
+    <div class="auth-live" id="authLiveBox" hidden aria-live="polite">
+      <div class="auth-live-left">
+        <span class="auth-spinner" aria-hidden="true"></span>
+        <span class="auth-live-dot" aria-hidden="true"></span>
+        <span id="authLiveMsg">等待登录…</span>
+      </div>
+      <button type="button" class="sm ghost" id="btnCancelBrowserLogin" hidden>取消登录</button>
+    </div>
+
+    <div class="auth-switch-actions" id="authSwitchActions" hidden>
+      <button type="button" class="sm ghost" id="btnAuthLogout">退出当前账号</button>
+      <button type="button" class="sm" id="btnAuthBack">返回控制台</button>
+    </div>
+
+    <details class="auth-manual" id="manualLoginBox">
+      <summary>手动粘贴凭证（高级 / 备用）</summary>
+      <div class="auth-manual-body">
+        <div>
+          <label class="auth-field-label" for="inputRawCookie">在已登录的 crealitycloud.cn 页面 F12 Console 执行 <code>document.cookie</code> 后整段粘贴：</label>
+          <textarea class="auth-textarea" id="inputRawCookie" placeholder="例如：model_token=...; model_user_id=..."></textarea>
+        </div>
+        <div class="auth-pair">
+          <div>
+            <label class="auth-field-label" for="inputToken">或单独填写 model_token</label>
+            <input class="auth-input" type="password" id="inputToken" autocomplete="off" placeholder="model_token">
+          </div>
+          <div>
+            <label class="auth-field-label" for="inputUid">model_user_id</label>
+            <input class="auth-input" type="text" id="inputUid" autocomplete="off" placeholder="model_user_id">
+          </div>
+        </div>
+        <button type="button" class="emerald" id="btnManualLogin">验证并进入控制台</button>
+      </div>
+    </details>
+
+    <div class="auth-foot">
+      <span>凭证仅保存在本机 <code>config.json</code>，不上传第三方服务器</span>
+      <button type="button" class="sm ghost" id="btnAuthStop">停止面板</button>
+    </div>
+  </div>
+</section>
+
+<div class="wrap" id="appMain" hidden>
+  <header class="topbar reveal">
+    <div class="brand-group">
+      <svg class="brand-logo" viewBox="0 0 64 64" fill="none" xmlns="http://www.w3.org/2000/svg" aria-hidden="true">
+        <defs>
+          <linearGradient id="bgG" x1="0" y1="0" x2="64" y2="64" gradientUnits="userSpaceOnUse">
+            <stop offset="0%" stop-color="#172554"/>
+            <stop offset="100%" stop-color="#090E1A"/>
+          </linearGradient>
+          <linearGradient id="cubeTop" x1="16" y1="14" x2="48" y2="30" gradientUnits="userSpaceOnUse">
+            <stop offset="0%" stop-color="#7DD3FC"/>
+            <stop offset="100%" stop-color="#38BDF8"/>
+          </linearGradient>
+          <linearGradient id="cubeLeft" x1="16" y1="23" x2="32" y2="50" gradientUnits="userSpaceOnUse">
+            <stop offset="0%" stop-color="#38BDF8"/>
+            <stop offset="100%" stop-color="#2563EB"/>
+          </linearGradient>
+          <linearGradient id="cubeRight" x1="32" y1="23" x2="48" y2="50" gradientUnits="userSpaceOnUse">
+            <stop offset="0%" stop-color="#0EA5E9"/>
+            <stop offset="100%" stop-color="#1D4ED8"/>
+          </linearGradient>
+          <linearGradient id="okG" x1="38" y1="36" x2="54" y2="54" gradientUnits="userSpaceOnUse">
+            <stop offset="0%" stop-color="#34D399"/>
+            <stop offset="100%" stop-color="#16A34A"/>
+          </linearGradient>
+        </defs>
+        <rect x="1.5" y="1.5" width="61" height="61" rx="15" fill="url(#bgG)" stroke="rgba(125,211,252,0.34)" stroke-width="1.5"/>
+        <ellipse cx="32" cy="32" rx="22" ry="10.5" transform="rotate(-24 32 32)" stroke="#38BDF8" stroke-opacity="0.72" stroke-width="1.6"/>
+        <polygon points="32,14 46,22 32,30 18,22" fill="url(#cubeTop)"/>
+        <polygon points="18,22 32,30 32,46 18,38" fill="url(#cubeLeft)"/>
+        <polygon points="46,22 32,30 32,46 46,38" fill="url(#cubeRight)"/>
+        <path d="M18 22L32 30L46 22M32 30V46" stroke="rgba(224,242,254,0.68)" stroke-width="1.2" stroke-linejoin="round"/>
+        <circle cx="51" cy="24" r="1.9" fill="#FBBF24"/>
+        <circle cx="46" cy="45" r="9.5" fill="url(#okG)" stroke="#090E1A" stroke-width="1.8"/>
+        <path d="M41.8 45.2L44.7 48.1L50.4 42.1" stroke="#FFFFFF" stroke-width="2.3" stroke-linecap="round" stroke-linejoin="round"/>
+      </svg>
+      <div class="brand-title">
+        <span class="brand-name">创想云自动化</span>
+        <span class="brand-badge"><span class="live-dot"></span>FAB · CONSOLE</span>
+      </div>
+    </div>
+    <div class="meta-controls">
+      <span class="sync-chip" id="updated">同步中…</span>
+      <button type="button" class="sm ghost account-chip" id="btnAccount" title="切换或重新登录创想云账号">切换账号</button>
+      <button type="button" class="sm ghost" id="btnLogoutTop" title="退出登录并自动删除本地凭证、监控配置、状态与运行日志">退出登录</button>
+      <button type="button" class="switch on" id="autoWrap" role="switch" aria-checked="true">
+        <span class="track"></span><span>自动刷新</span>
+      </button>
+      <button type="button" class="sm" id="btnRefresh">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12a9 9 0 1 1-2.64-6.36"/><polyline points="21 3 21 9 15 9"/></svg>
+        <span>立即刷新</span>
+      </button>
+      <button type="button" class="sm ghost" id="btnStop">停止面板</button>
+    </div>
+  </header>
+
+  <div class="banner" id="banner" role="alert"></div>
+
+  <section class="kpis reveal d1">
+    <div class="kpi" id="kpiSign">
+      <div class="kpi-head">
+        <span class="kpi-label">今日签到</span>
+        <span class="kpi-icon"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M22 11.08V12a10 10 0 1 1-5.93-9.14"/><polyline points="22 4 12 14.01 9 11.01"/></svg></span>
+      </div>
+      <div class="kpi-value">—</div>
+      <div class="kpi-sub"><span>&nbsp;</span></div>
+    </div>
+
+    <div class="kpi info" id="kpiDays">
+      <div class="kpi-head">
+        <span class="kpi-label">连续签到</span>
+        <span class="kpi-icon"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="18" rx="2"/><line x1="16" y1="2" x2="16" y2="6"/><line x1="8" y1="2" x2="8" y2="6"/><line x1="3" y1="10" x2="21" y2="10"/></svg></span>
+      </div>
+      <div class="kpi-value">—</div>
+      <div class="kpi-sub">
+        <span class="cadence" id="cadenceBars" aria-hidden="true"><i></i><i></i><i></i><i></i><i></i><i></i><i></i></span>
+        <span id="kpiDaysSub">—</span>
+      </div>
+    </div>
+
+    <div class="kpi lottery" id="kpiLottery">
+      <div class="kpi-head">
+        <span class="kpi-label">抽奖次数</span>
+        <span class="kpi-icon"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M2 9a3 3 0 0 1 0 6v2a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2v-2a3 3 0 0 1 0-6V7a2 2 0 0 0-2-2H4a2 2 0 0 0-2 2Z"/><path d="M13 5v2"/><path d="M13 11v2"/><path d="M13 17v2"/></svg></span>
+      </div>
+      <div class="kpi-value">—</div>
+      <div class="kpi-sub"><span>签到专属抽奖</span></div>
+    </div>
+
+    <div class="kpi gold" id="kpiBal">
+      <div class="kpi-head">
+        <span class="kpi-label">积分余额</span>
+        <span class="kpi-icon"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><path d="M12 7v10"/><path d="M9.5 10.5c0-1.1 1.1-2 2.5-2s2.5.9 2.5 2-1.1 1.8-2.5 2-2.5.9-2.5 2 1.1 2 2.5 2 2.5-.9 2.5-2"/></svg></span>
+      </div>
+      <div class="kpi-value">—</div>
+      <div class="kpi-sub"><span>&nbsp;</span></div>
+    </div>
+
+    <div class="kpi dim" id="kpiWatch">
+      <div class="kpi-head">
+        <span class="kpi-label"><span class="radar-ring"></span>库存雷达</span>
+        <span class="kpi-icon"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 20h.01"/><path d="M2 8.82a15 15 0 0 1 20 0"/><path d="M5 12.859a10 10 0 0 1 14 0"/><path d="M8.5 16.429a5 5 0 0 1 7 0"/></svg></span>
+      </div>
+      <div class="kpi-value">—</div>
+      <div class="kpi-sub"><span>&nbsp;</span></div>
+    </div>
+  </section>
+
+  <div class="cols reveal d2">
+    <section class="card">
+      <div class="card-head">
+        <h2 class="card-title"><span class="accent-bar"></span>每日签到引擎</h2>
+        <span class="card-sub-tag" id="signTaskState">CrealityDailySignin</span>
+      </div>
+
+      <div class="kv-grid">
+        <div class="kv"><span class="k">今日状态</span><span class="v" id="signToday">—</span></div>
+        <div class="kv"><span class="k">连续天数</span><span class="v" id="signDays">—</span></div>
+        <div class="kv"><span class="k">上次任务结果</span><span class="v" id="signResult">—</span></div>
+        <div class="kv"><span class="k">凭证状态</span><span class="v" id="signToken">—</span></div>
+        <div class="kv"><span class="k">上次执行</span><span class="v dim" id="signLast">—</span></div>
+        <div class="kv"><span class="k">下次执行</span><span class="v dim" id="signNext">—</span></div>
+      </div>
+
+      <div class="schedule-box">
+        <div class="label-col">
+          <span class="title">每日定时触发</span>
+          <span class="hint">同步写入 Windows 计划任务</span>
+        </div>
+        <div class="field">
+          <div class="field-controls">
+            <input type="time" id="signTime" step="60" aria-label="每日定时时间" aria-describedby="fieldMsg">
+            <button type="button" class="primary sm" id="btnSaveTime">保存</button>
+          </div>
+          <div class="field-msg" id="fieldMsg" role="status" aria-live="polite" aria-atomic="true"></div>
+        </div>
+      </div>
+
+      <div class="action-bar">
+        <button type="button" class="primary" id="btnSign">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><polyline points="20 6 9 17 4 12"/></svg>
+          <span>立即签到</span>
+        </button>
+        <button type="button" class="ghost" id="btnRefreshSign">刷新状态</button>
+      </div>
+
+      <div class="term">
+        <div class="term-head">
+          <span class="term-dots"><span></span><span></span><span></span></span>
+          <span>signin.log</span>
+        </div>
+        <pre class="log-body" id="signLog">—</pre>
+      </div>
+    </section>
+
+    <section class="card">
+      <div class="card-head">
+        <h2 class="card-title"><span class="accent-bar"></span>库存雷达引擎</h2>
+        <span class="card-sub-tag" id="watchTaskState">CrealityGoodsWatch</span>
+      </div>
+
+      <div class="kv-grid">
+        <div class="kv"><span class="k">检查频率</span><span class="v" id="watchInterval">—</span></div>
+        <div class="kv"><span class="k">通知通道</span><span class="v" id="watchNotify">—</span></div>
+        <div class="kv"><span class="k">上次检查</span><span class="v dim" id="watchLast">—</span></div>
+        <div class="kv"><span class="k">下次运行</span><span class="v dim" id="watchNext">—</span></div>
+        <div class="kv full" id="watchBackoffRow" style="display:none">
+          <span class="k">防风控退避状态</span>
+          <span class="v" id="watchBackoff">—</span>
+        </div>
+      </div>
+
+      <div class="autobuy-strip">
+        <div class="autobuy-top">
+          <div class="autobuy-info">
+            <span class="autobuy-title">自动购买总控</span>
+            <span class="autobuy-count" id="buySummary">—</span>
+          </div>
+          <div class="autobuy-actions">
+            <button type="button" class="sm" id="btnBuyAllOn">全开</button>
+            <button type="button" class="sm ghost" id="btnBuyAllOff">全关</button>
+          </div>
+        </div>
+        <div class="progress-track"><div class="progress-fill" id="buyProgressFill"></div></div>
+        <div class="autobuy-hint">按商品单独控制，可在下方「监控中的商品」逐项开启或关闭</div>
+      </div>
+
+      <div class="action-bar">
+        <button type="button" id="btnTestNotify">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M18 8A6 6 0 0 0 6 8c0 7-3 9-3 9h18s-3-2-3-9"/><path d="M13.73 21a2 2 0 0 1-3.46 0"/></svg>
+          <span>测试通知</span>
+        </button>
+      </div>
+
+      <div class="term">
+        <div class="term-head">
+          <span class="term-dots"><span></span><span></span><span></span></span>
+          <span>watch.log</span>
+        </div>
+        <pre class="log-body" id="watchLog">—</pre>
+      </div>
+    </section>
+  </div>
+
+  <section class="card lottery-center reveal d3" style="margin-bottom:16px" id="lotteryCenter">
+    <div class="card-head">
+      <h2 class="card-title"><span class="accent-bar"></span>批量抽奖中心</h2>
+      <span class="card-sub-tag" id="lotteryActivity">签到福利抽奖</span>
+    </div>
+    <div class="lottery-toolbar">
+      <div class="lottery-balance">
+        <span class="label">可用抽奖次数</span>
+        <strong id="lotteryAvailable">—</strong>
+        <span class="pill off" id="lotteryState">加载中</span>
+      </div>
+      <div class="lottery-controls">
+        <label class="lottery-count-label">本次次数
+          <input type="number" id="lotteryCount" value="1" min="1" max="100" step="1" inputmode="numeric" aria-label="本次抽取次数">
+        </label>
+        <button type="button" class="ghost" id="lotteryAll">本次全部</button>
+        <button type="button" class="primary" id="lotteryStart">开始批量抽取</button>
+        <button type="button" class="ghost" id="lotteryStop" hidden>停止后续抽取</button>
+      </div>
+    </div>
+    <div class="lottery-help">仅在确认后执行，单次最多 100 次；不会随签到或重启自动消耗。异常即停且不自动重试，停止操作在当前次结束后生效。</div>
+    <div class="lottery-progress" id="lotteryProgress" hidden aria-live="polite">
+      <div class="lottery-progress-head">
+        <span id="lotteryJobText">准备中…</span>
+        <span class="num" id="lotteryJobNums">0 / 0</span>
+      </div>
+      <div class="lottery-progress-track"><div class="lottery-progress-bar" id="lotteryProgressBar"></div></div>
+    </div>
+    <div class="lottery-tabs" id="lotteryTabs" role="tablist" aria-label="抽奖信息">
+      <button type="button" class="lottery-tab active" data-tab="pool" role="tab" aria-selected="true">奖池 <span class="count" id="lotteryPoolCount">0</span></button>
+      <button type="button" class="lottery-tab" data-tab="history" role="tab" aria-selected="false">我的奖品 <span class="count" id="lotteryHistoryCount">0</span></button>
+      <button type="button" class="lottery-tab" data-tab="results" role="tab" aria-selected="false">本次结果 <span class="count" id="lotteryResultCount">0</span></button>
+      <a class="lottery-official" id="lotteryOfficial" href="https://share.crealitycloud.cn/" target="_blank" rel="noopener noreferrer">官网领奖 / 兑换码详情 ↗</a>
+    </div>
+    <div id="lotteryPoolPanel" role="tabpanel">
+      <div class="prize-grid" id="lotteryPool"><div class="lottery-empty">正在加载奖池…</div></div>
+    </div>
+    <div id="lotteryHistoryPanel" role="tabpanel" hidden>
+      <div class="table-wrap">
+        <table>
+          <thead><tr><th>奖品</th><th>类型</th><th>获得时间</th></tr></thead>
+          <tbody id="lotteryHistoryBody"></tbody>
+        </table>
+      </div>
+      <div class="lottery-pager">
+        <button type="button" class="ghost" id="lotteryPrev">上一页</button>
+        <span id="lotteryPageText">1 / 1 页</span>
+        <button type="button" class="ghost" id="lotteryNext">下一页</button>
+      </div>
+    </div>
+    <div id="lotteryResultsPanel" role="tabpanel" hidden>
+      <div class="lottery-results" id="lotteryResults"><div class="lottery-empty">尚未执行批量抽取</div></div>
+    </div>
+  </section>
+
+  <section class="card reveal d3" style="margin-bottom:16px">
+    <div class="card-head">
+      <h2 class="card-title"><span class="accent-bar"></span>监控中的商品</h2>
+      <span class="card-sub-tag" id="targetTag">0 个目标</span>
+    </div>
+    <div class="table-wrap">
+      <table>
+        <thead>
+          <tr>
+            <th>商品</th>
+            <th>状态</th>
+            <th>库存余量</th>
+            <th>所需费用</th>
+            <th>最近提醒</th>
+            <th style="text-align:center">自动购买</th>
+            <th style="text-align:right">操作</th>
+          </tr>
+        </thead>
+        <tbody id="targetBody">
+          <tr><td colspan="7" class="empty-state">加载监控列表…</td></tr>
+        </tbody>
+      </table>
+    </div>
+  </section>
+
+  <section class="card reveal d4">
+    <div class="card-head">
+      <h2 class="card-title"><span class="accent-bar"></span>全站商品目录</h2>
+      <span class="card-sub-tag" id="goodsCount">—</span>
+    </div>
+    <div class="toolbar">
+      <div class="toolbar-left">
+        <div class="search-wrap">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="11" cy="11" r="8"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></svg>
+          <input type="search" id="q" placeholder="搜索商品名称…">
+          <button type="button" class="clear-btn" id="btnClearQ" aria-label="清空搜索">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>
+          </button>
+        </div>
+        <div class="filter-pills" id="filterPills" role="group" aria-label="商品筛选">
+          <button type="button" class="f-pill active" data-filter="all" aria-pressed="true">全部</button>
+          <button type="button" class="f-pill" data-filter="instock" aria-pressed="false">只看有货</button>
+          <button type="button" class="f-pill" data-filter="watched" aria-pressed="false">已监控</button>
+          <button type="button" class="f-pill" data-filter="beans" aria-pressed="false">积分兑换</button>
+          <button type="button" class="f-pill" data-filter="coin" aria-pressed="false">云币兑换</button>
+        </div>
+      </div>
+    </div>
+    <div class="grid" id="goodsGrid"></div>
+  </section>
+</div>
+
+<div id="toast" aria-live="polite" aria-atomic="true"></div>
+
+<div class="modal-backdrop" id="confirmModal" role="dialog" aria-modal="true" aria-labelledby="cmTitle">
+  <div class="modal-card">
+    <div class="modal-head">
+      <div class="modal-badge" id="cmBadge">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M10.29 3.86L1.82 18a2 2 0 0 0 1.71 3h16.94a2 2 0 0 0 1.71-3L13.71 3.86a2 2 0 0 0-3.42 0z"/><line x1="12" y1="9" x2="12" y2="13"/><line x1="12" y1="17" x2="12.01" y2="17"/></svg>
+      </div>
+      <div>
+        <h3 class="modal-title" id="cmTitle">确认操作</h3>
+        <div class="modal-sub" id="cmSub"></div>
+      </div>
+    </div>
+    <ul class="modal-list" id="cmList"></ul>
+    <div class="modal-actions">
+      <button type="button" class="ghost" id="cmCancel">取消</button>
+      <button type="button" class="primary" id="cmOk">确认</button>
+    </div>
+  </div>
+</div>
+
+<div id="overlay" role="dialog" aria-modal="true" aria-labelledby="ov-title">
+  <div class="ov-card">
+    <div class="ov-title" id="ov-title">面板已停止</div>
+    <div class="ov-text">服务进程已退出，可以安全关闭此页面。<br>需要再次使用请双击工作目录下的 <b>start_ui.bat</b>。</div>
+  </div>
+</div>
+
+<script>
+const $ = id => document.getElementById(id);
+let autoRefresh = true,
+    appReady = false,
+    autoRefreshTimer = null,
+    authPollTimer = null,
+    authSwitchMode = false,
+    currentUidMasked = '',
+    busy = false,
+    saving = false,
+    openUrl = 'https://www.crealitycloud.cn/shop-center/eshop',
+    lastData = null,
+    fieldMsgTimer = null,
+    targetIds = new Set(),
+    activeFilter = 'all',
+    goodsCache = [],
+    lotteryData = {},
+    lotteryTab = 'pool',
+    lotteryHistoryPage = 1,
+    lotteryHistoryPageSize = 8,
+    lotteryJob = {},
+    lotteryGrant = null,
+    lotteryPendingGrant = null,
+    lotteryPendingSince = 0,
+    lotteryStarting = false,
+    lotteryPolling = false,
+    lotteryPollTimer = null;
+
+function esc(s){
+  return String(s == null ? '' : s).replace(/[&<>"']/g, c => ({
+    '&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'
+  }[c]));
+}
+
+function fmtMoney(n){
+  return n === null || n === undefined ? '—' : Number(n).toLocaleString('zh-CN');
+}
+
+function fmtCost(cost, cur){
+  if(cost === null || cost === undefined) return '—';
+  if(!cost) return '免费';
+  return fmtMoney(cost) + (cur === 'coin' ? ' 云币' : ' 积分');
+}
+
+function fmtTime(ts){
+  if(!ts) return '—';
+  const d = new Date(ts * 1000), p = x => String(x).padStart(2, '0');
+  return `${d.getMonth()+1}-${p(d.getDate())} ${p(d.getHours())}:${p(d.getMinutes())}`;
+}
+
+function fmtDuration(sec){
+  sec = Math.max(0, Math.round(Number(sec) || 0));
+  if(sec < 60) return `${sec} 秒`;
+  const m = Math.floor(sec / 60), s = sec % 60;
+  return s ? `${m} 分 ${s} 秒` : `${m} 分钟`;
+}
+
+function fmtLogHtml(lines){
+  if(!lines || !lines.length) return '<span class="dim">暂无日志记录</span>';
+  return lines.map(raw => {
+    let s = esc(raw);
+    s = s.replace(/^(\[[^\]]+\])/, '<span class="log-ts">$1</span>');
+    if(/失败|异常|失效|错误|error/i.test(raw)){
+      s = s.replace(/(失败|异常|失效|错误)/g, '<span class="log-bad">$1</span>');
+    } else if(/成功|已签到|签到完成|兑换成功|有货/.test(raw)){
+      s = s.replace(/(成功|已签到|签到完成|兑换成功|有货)/g, '<span class="log-ok">$1</span>');
+    } else if(/跳过|退避|冷却|补货/.test(raw)){
+      s = s.replace(/(跳过|退避|冷却|补货)/g, '<span class="log-warn">$1</span>');
+    }
+    return s;
+  }).join('\n');
+}
+
+function thumbHtml(pic, name, lg){
+  const cls = lg ? 'thumb lg' : 'thumb';
+  const initials = esc((name || '?').trim().slice(0, 2));
+  if(!pic) return `<div class="${cls}">${initials}</div>`;
+  return `<img class="${cls}" src="${esc(pic)}" alt="" loading="lazy" onerror="this.style.display='none';this.nextElementSibling.style.display='flex'"><div class="${cls}" style="display:none">${initials}</div>`;
+}
+
+function toast(msg, kind){
+  const t = $('toast');
+  t.textContent = msg;
+  t.className = 'show ' + (kind || '');
+  clearTimeout(t._h);
+  t._h = setTimeout(() => { t.className = ''; }, kind === 'err' ? 3200 : 2200);
+}
+
+let modalResolver = null;
+function confirmModal({ title, subtitle = '', items = [], confirmText = '确认', tone = 'warn' }){
+  const modal = $('confirmModal');
+  $('cmTitle').textContent = title || '确认操作';
+  $('cmSub').textContent = subtitle || '';
+  $('cmSub').style.display = subtitle ? 'block' : 'none';
+  const list = $('cmList');
+  if(items && items.length){
+    list.innerHTML = items.map(x => `<li><span>${esc(x)}</span></li>`).join('');
+    list.style.display = 'flex';
+  } else {
+    list.innerHTML = '';
+    list.style.display = 'none';
+  }
+  const badge = $('cmBadge');
+  badge.className = 'modal-badge ' + (tone === 'danger' ? 'danger' : tone === 'info' ? 'info' : '');
+  const okBtn = $('cmOk');
+  okBtn.textContent = confirmText;
+  okBtn.className = tone === 'danger' ? 'danger' : tone === 'emerald' ? 'emerald' : 'primary';
+
+  modal.classList.add('show');
+  okBtn.focus();
+  return new Promise(resolve => {
+    modalResolver = resolve;
+  });
+}
+
+function closeConfirm(result){
+  const modal = $('confirmModal');
+  if(!modal.classList.contains('show')) return;
+  modal.classList.remove('show');
+  const r = modalResolver;
+  modalResolver = null;
+  if(r) r(result);
+}
+
+$('cmCancel').onclick = () => closeConfirm(false);
+$('cmOk').onclick = () => closeConfirm(true);
+$('confirmModal').addEventListener('click', e => {
+  if(e.target === $('confirmModal')) closeConfirm(false);
+});
+document.addEventListener('keydown', e => {
+  if(e.key === 'Escape' && $('confirmModal').classList.contains('show')){
+    closeConfirm(false);
+  }
+});
+
+async function api(path, opt){
+  const r = await fetch(path, opt);
+  if(!r.ok) throw new Error('HTTP ' + r.status);
+  return r.json();
+}
+
+async function act(action, extra, options){
+  const r = await api('/api/action', {
+    method:'POST',
+    headers:Object.assign({'Content-Type':'application/json'}, options && options.headers),
+    body: JSON.stringify(Object.assign({action}, extra || {}))
+  });
+  toast(r.msg || (r.ok ? '操作完成' : '操作失败'), r.ok ? 'ok' : 'err');
+  if(r.ok) setTimeout(load, 550);
+  return r;
+}
+
+function showFieldMsg(text, kind, autoHide){
+  const el = $('fieldMsg');
+  clearTimeout(fieldMsgTimer);
+  el.textContent = text;
+  el.classList.remove('err', 'ok', 'leaving');
+  if(kind) el.classList.add(kind);
+  el.classList.add('show');
+  if(autoHide){
+    fieldMsgTimer = setTimeout(() => {
+      el.classList.add('leaving');
+      fieldMsgTimer = setTimeout(() => { el.classList.remove('show', 'leaving'); }, 280);
+    }, autoHide);
+  }
+}
+
+const LOTTERY_PRIZE_TYPES = {1:'实物奖品', 2:'虚拟奖品', 3:'积分', 4:'会员', 5:'云空间', 6:'MakeNow'};
+function lotteryTypeName(type){ return LOTTERY_PRIZE_TYPES[Number(type)] || '奖品'; }
+function fmtPrizeTime(ts){
+  const value = Number(ts);
+  if(!value) return '—';
+  const d = new Date(value * 1000), p = x => String(x).padStart(2, '0');
+  return `${d.getFullYear()}-${p(d.getMonth()+1)}-${p(d.getDate())} ${p(d.getHours())}:${p(d.getMinutes())}`;
+}
+function updateLotteryControls(){
+  const running = !!lotteryJob.running;
+  const pending = lotteryStarting || !!lotteryPendingGrant;
+  const hasGrant = !!(lotteryPendingGrant || lotteryGrant);
+  const times = Number(lotteryData.times);
+  $('lotteryCount').disabled = running || pending;
+  $('lotteryAll').disabled = running || pending || !(times > 0);
+  $('lotteryStart').disabled = running || pending || !hasGrant || !lotteryData.active || !(times > 0);
+  $('lotteryStop').hidden = !running;
+  $('lotteryStop').disabled = !!lotteryJob.cancel_requested;
+}
+function renderLotteryPool(){
+  const pool = Array.isArray(lotteryData.pool) ? lotteryData.pool : [];
+  $('lotteryPoolCount').textContent = pool.length;
+  if(lotteryData.error){
+    $('lotteryPool').innerHTML = `<div class="lottery-empty lottery-error">${esc(lotteryData.msg || '抽奖数据加载失败')}</div>`;
+    return;
+  }
+  $('lotteryPool').innerHTML = pool.length ? pool.map(item => `
+    <div class="prize-card">
+      ${thumbHtml(item.picture, item.name, false)}
+      <div class="prize-text">
+        <div class="prize-name" title="${esc(item.name)}">${esc(item.name)}</div>
+        <div class="prize-meta">${esc(item.is_thank ? '未中奖' : item.points > 0 ? item.points + ' 积分' : item.level || lotteryTypeName(item.prize_type))}</div>
+      </div>
+    </div>`).join('') : '<div class="lottery-empty">暂无奖池信息</div>';
+}
+function renderLotteryHistory(){
+  const prizes = Array.isArray(lotteryData.prizes) ? lotteryData.prizes : [];
+  const pages = Math.max(1, Math.ceil(prizes.length / lotteryHistoryPageSize));
+  lotteryHistoryPage = Math.min(Math.max(1, lotteryHistoryPage), pages);
+  const start = (lotteryHistoryPage - 1) * lotteryHistoryPageSize;
+  const items = prizes.slice(start, start + lotteryHistoryPageSize);
+  $('lotteryHistoryCount').textContent = prizes.length;
+  $('lotteryHistoryBody').innerHTML = items.length ? items.map(item => `
+    <tr>
+      <td><div class="prize-cell">${thumbHtml(item.picture, item.name, false)}<div><div class="prize-cell-name">${esc(item.name)}</div><div class="win-id">${esc(item.win_id || '—')}</div></div></div></td>
+      <td><span class="pill info">${esc(lotteryTypeName(item.prize_type))}</span></td>
+      <td class="num muted">${esc(fmtPrizeTime(item.create_time))}</td>
+    </tr>`).join('') : `<tr><td colspan="3" class="empty-state">${esc(lotteryData.prizes_error || '暂无奖品记录')}</td></tr>`;
+  $('lotteryPageText').textContent = `${lotteryHistoryPage} / ${pages} 页 · 共 ${prizes.length} 件`;
+  $('lotteryPrev').disabled = lotteryHistoryPage <= 1;
+  $('lotteryNext').disabled = lotteryHistoryPage >= pages;
+}
+function renderLotteryResults(){
+  const results = Array.isArray(lotteryJob.results) ? lotteryJob.results : [];
+  $('lotteryResultCount').textContent = results.length;
+  $('lotteryResults').innerHTML = results.length ? results.map(item => `
+    <div class="result-row">
+      <span class="result-index">#${item.index}</span>
+      ${item.status === 'win' ? thumbHtml(item.picture, item.name, false) : ''}
+      <span class="result-name">${esc(item.name)}</span>
+      ${item.points > 0 ? `<span class="result-points">+${item.points} 积分</span>` : ''}
+      <span class="result-status ${item.status === 'win' ? 'win' : 'no_win'}">${item.status === 'win' ? '中奖' : '未中奖'}</span>
+    </div>`).join('') : '<div class="lottery-empty">尚未执行批量抽取</div>';
+}
+function selectLotteryTab(tab){
+  lotteryTab = ['pool','history','results'].includes(tab) ? tab : 'pool';
+  document.querySelectorAll('#lotteryTabs [data-tab]').forEach(btn => {
+    const active = btn.dataset.tab === lotteryTab;
+    btn.classList.toggle('active', active);
+    btn.setAttribute('aria-selected', active ? 'true' : 'false');
+  });
+  $('lotteryPoolPanel').hidden = lotteryTab !== 'pool';
+  $('lotteryHistoryPanel').hidden = lotteryTab !== 'history';
+  $('lotteryResultsPanel').hidden = lotteryTab !== 'results';
+}
+function renderLottery(lot){
+  lotteryData = lot && typeof lot === 'object' ? lot : {};
+  const times = lotteryData.times;
+  $('lotteryActivity').textContent = lotteryData.name || '签到福利抽奖';
+  $('lotteryAvailable').textContent = times == null ? '—' : `${times} 次`;
+  $('lotteryState').textContent = lotteryData.error ? '数据异常' : lotteryData.active ? '活动进行中' : '当前不可抽';
+  $('lotteryState').className = 'pill ' + (lotteryData.active && !lotteryData.error ? 'ok' : 'off');
+  if(lotteryData.official_url) $('lotteryOfficial').href = lotteryData.official_url;
+  renderLotteryPool();
+  renderLotteryHistory();
+  updateLotteryControls();
+}
+function renderLotteryJob(job){
+  lotteryJob = job && typeof job === 'object' ? job : {};
+  if(lotteryPendingGrant && lotteryJob.operation_id === lotteryPendingGrant.operation_id){
+    lotteryPendingGrant = null;
+    lotteryStarting = false;
+  }
+  if(lotteryPendingGrant && Date.now() - lotteryPendingSince > 20000){
+    lotteryPendingGrant = null;
+    lotteryStarting = false;
+  }
+  const requested = Number(lotteryJob.requested) || 0;
+  const completed = Number(lotteryJob.completed) || 0;
+  $('lotteryProgress').hidden = requested <= 0;
+  $('lotteryJobNums').textContent = `${completed} / ${requested}`;
+  $('lotteryProgressBar').style.width = requested ? `${Math.min(100, completed / requested * 100)}%` : '0%';
+  let text = '准备中…';
+  if(lotteryJob.running) text = lotteryJob.cancel_requested ? '等待当前次结束后停止…' : `正在连续抽取 · 已中奖 ${Number(lotteryJob.wins) || 0} 次`;
+  else if(lotteryJob.error) text = `已停止：${lotteryJob.error}`;
+  else if(lotteryJob.stopped) text = `已停止 · 完成 ${completed} 次，中奖 ${Number(lotteryJob.wins) || 0} 次`;
+  else if(requested) text = `本次完成 · 抽取 ${completed} 次，中奖 ${Number(lotteryJob.wins) || 0} 次`;
+  $('lotteryJobText').textContent = text;
+  renderLotteryResults();
+  updateLotteryControls();
+}
+async function syncLotteryJob(){
+  if(lotteryPolling) return;
+  lotteryPolling = true;
+  const wasRunning = !!lotteryJob.running;
+  const firstSync = !Number(lotteryJob.requested);
+  try{
+    const job = await api('/api/lottery/job');
+    if(job.start_token && job.grant_operation_id){
+      lotteryGrant = {token: job.start_token, operation_id: job.grant_operation_id, expires: job.grant_expires};
+    }
+    renderLotteryJob(job);
+    if(firstSync && job.running) selectLotteryTab('results');
+    if(wasRunning && !job.running){
+      await load();
+      if(job.error) toast(job.error, 'err');
+      else if(job.stopped) toast('已停止后续抽取', 'ok');
+      else toast(`批量抽取完成：${job.completed} 次，中奖 ${job.wins} 次`, 'ok');
+    }
+  }catch(e){
+    // 临时断开时保留任务状态并继续轮询，不重复发起抽取。
+  }finally{
+    lotteryPolling = false;
+    clearTimeout(lotteryPollTimer);
+    const delay = lotteryJob.running || lotteryStarting || lotteryPendingGrant ? 800 : 5000;
+    lotteryPollTimer = setTimeout(syncLotteryJob, delay);
+  }
+}
+async function handleLotteryStart(){
+  if(lotteryJob.running || lotteryStarting || lotteryPendingGrant) return;
+  const count = Number($('lotteryCount').value);
+  if(!Number.isInteger(count) || count < 1 || count > 100){
+    toast('请输入 1–100 的整数次数', 'err');
+    return;
+  }
+  if(Number(lotteryData.times) < count){
+    toast(`当前仅剩 ${lotteryData.times || 0} 次，请减少本次次数`, 'err');
+    return;
+  }
+  const grant = lotteryGrant;
+  if(!grant || !grant.token){
+    toast('操作凭证尚未就绪，请稍后重试', 'err');
+    syncLotteryJob();
+    return;
+  }
+  const ok = await confirmModal({
+    title: `确认批量抽取 ${count} 次`,
+    subtitle: `${lotteryData.name || '签到福利抽奖'} · 将连续消耗 ${count} 次抽奖机会`,
+    items: ['每次结果由官网实时返回，抽取后不可撤销', '网络异常会立即停止且不会自动重试', '执行中可停止后续次数，当前次无法撤回'],
+    confirmText: '开始连续抽取',
+    tone: 'warn'
+  });
+  if(!ok) return;
+  lotteryStarting = true;
+  lotteryPendingGrant = grant;
+  lotteryPendingSince = Date.now();
+  updateLotteryControls();
+  try{
+    const r = await act('lottery_start',
+      {count, operation_id: grant.operation_id},
+      {headers: {'X-Creality-Lottery-Token': grant.token}}
+    );
+    lotteryPendingGrant = null;
+    lotteryStarting = false;
+    if(r.job) renderLotteryJob(r.job);
+    if(r.ok) selectLotteryTab('results');
+  }catch(e){
+    // 保留待核对操作，禁止在任务状态明确前重复提交。
+    lotteryStarting = false;
+    toast('启动结果暂不确定，正在核对任务状态，请勿重复提交', 'err');
+  }finally{
+    updateLotteryControls();
+    syncLotteryJob();
+  }
+}
+async function handleLotteryStop(){
+  const r = await act('lottery_stop');
+  if(r.job) renderLotteryJob(r.job);
+}
+
+function render(d){
+  $('updated').textContent = '同步于 ' + (d.now || '').slice(11);
+
+  const b = $('banner');
+  if(d.sign && d.sign.error === 'token'){
+    b.className = 'banner show';
+    b.innerHTML = '<div><b>登录凭证已失效。</b> 请重新登录您的创想云账户，登录完成后将自动恢复控制台数据。</div><div class="banner-actions"><button type="button" class="sm primary" id="btnBannerRelogin">重新登录</button></div>';
+    const reloginBtn = $('btnBannerRelogin');
+    if(reloginBtn) reloginBtn.onclick = () => openLoginGate('expired');
+  } else if(d.error === 'network'){
+    b.className = 'banner show';
+    b.innerHTML = '<div><b>接口请求失败。</b> 可能是网络未就绪或登录态异常，当前展示的数据可能已过期。</div>';
+  } else {
+    b.className = 'banner';
+  }
+
+  // KPIs
+  const s = d.sign || {};
+  const signed = !!s.hasDid;
+  const kSign = $('kpiSign');
+  kSign.className = 'kpi ' + (s.error ? 'warn' : signed ? 'ok' : 'warn');
+  kSign.querySelector('.kpi-value').textContent = s.error ? '异常' : signed ? '已签到' : '未签到';
+  kSign.querySelector('.kpi-sub').innerHTML = s.error === 'token'
+    ? '<span class="pill bad">凭证失效</span>'
+    : signed
+      ? '<span class="pill ok"><span class="dot"></span>今日已完成</span>'
+      : '<span class="pill warn"><span class="dot"></span>待执行</span>';
+
+  const days = s.days;
+  $('kpiDays').querySelector('.kpi-value').textContent = days != null ? `${days} 天` : '—';
+  const lit = days > 0 ? ((days - 1) % 7) + 1 : 0;
+  Array.from($('cadenceBars').children).forEach((bar, idx) => {
+    bar.classList.toggle('on', idx < lit);
+  });
+  $('kpiDaysSub').textContent = s.nextRun ? '下次 ' + s.nextRun.slice(5, 16) : '未调度';
+
+  const acct = d.account || {};
+  const bal = acct.balance;
+  const coin = acct.coin;
+  $('kpiBal').querySelector('.kpi-value').textContent = fmtMoney(bal);
+  $('kpiBal').className = 'kpi ' + (bal > 0 ? 'gold' : 'dim');
+  $('kpiBal').querySelector('.kpi-sub').innerHTML =
+    `<span>可用积分</span><span class="pill info">云币 ${fmtMoney(coin)}</span>`;
+
+  const lot = d.lottery || {};
+  renderLottery(lot);
+  const lotteryTimes = lot.times;
+  const kLottery = $('kpiLottery');
+  kLottery.className = 'kpi ' + (lotteryTimes > 0 ? 'lottery' : 'dim');
+  kLottery.querySelector('.kpi-value').textContent = lotteryTimes != null ? `${lotteryTimes} 次` : '—';
+  kLottery.querySelector('.kpi-sub').textContent = lotteryTimes != null ? '签到专属抽奖' : '数据暂不可用';
+
+  const w = d.watch || {}, ts = w.targets || [];
+  openUrl = w.open_url || openUrl;
+  targetIds = new Set(ts.map(t => t.id));
+  const inStock = ts.filter(t => t.in_stock).length;
+  const kw = $('kpiWatch');
+  kw.className = 'kpi ' + (inStock ? 'ok' : ts.length ? 'info' : 'dim');
+  kw.querySelector('.kpi-value').textContent = `${ts.length} 件`;
+  kw.querySelector('.kpi-sub').innerHTML = inStock
+    ? `<span>实时监控中</span><span class="pill ok"><span class="dot"></span>${inStock} 件有货</span>`
+    : `<span>${ts.length ? '全部补货中' : '暂无监控目标'}</span>`;
+
+  // Sign panel
+  $('signToday').innerHTML = s.error
+    ? '<span class="pill bad">异常</span>'
+    : signed
+      ? '<span class="pill ok"><span class="dot"></span>已签到</span>'
+      : '<span class="pill warn"><span class="dot"></span>待签到</span>';
+  $('signDays').textContent = days != null ? `${days} 天` : '—';
+  $('signLast').textContent = s.lastRun || '—';
+  $('signNext').textContent = s.nextRun || '—';
+  const tr = s.taskResult;
+  $('signResult').innerHTML = tr === 0
+    ? '<span class="pill ok">成功</span>'
+    : tr === null || tr === undefined
+      ? '<span class="dim">—</span>'
+      : `<span class="pill warn">失败 (${tr})</span>`;
+  $('signToken').innerHTML = s.error === 'token'
+    ? '<span class="pill bad">已失效，需更新</span>'
+    : '<span class="pill ok">有效</span>';
+  $('signTaskState').textContent = s.taskState ? '任务 · ' + s.taskState : 'CrealityDailySignin';
+
+  const timeInput = $('signTime');
+  if(document.activeElement !== timeInput && !saving) timeInput.value = s.trigger || '';
+  if(!s.trigger && !$('fieldMsg').classList.contains('err') && !$('fieldMsg').classList.contains('ok')){
+    showFieldMsg('未设置，保存后默认 08:30');
+  }
+  $('signLog').innerHTML = fmtLogHtml(s.log || []);
+
+  // Watch panel
+  $('watchInterval').textContent = `每 ${w.poll_interval || 180} 秒`;
+  $('watchNotify').textContent = w.use_popup ? '浮窗 + 系统通知' : '系统通知';
+  $('watchLast').textContent = w.lastCheck || w.lastRun || '—';
+  $('watchNext').textContent = w.nextRun || '—';
+  $('watchTaskState').textContent = w.taskState ? '任务 · ' + w.taskState : 'CrealityGoodsWatch';
+
+  const backoff = Number(w.backoff_remain || 0);
+  if(backoff > 0){
+    $('watchBackoffRow').style.display = 'flex';
+    $('watchBackoff').innerHTML = `<span class="pill warn">冷却中 · 剩余 ${fmtDuration(backoff)}</span>`;
+  } else {
+    $('watchBackoffRow').style.display = 'none';
+  }
+
+  const buyOn = ts.filter(t => t.auto_buy).length;
+  $('buySummary').textContent = ts.length ? `${buyOn} / ${ts.length} 已开启` : '暂无目标';
+  $('buyProgressFill').style.width = ts.length ? `${Math.round((buyOn / ts.length) * 100)}%` : '0%';
+  $('watchLog').innerHTML = fmtLogHtml(w.log || []);
+
+  // Targets table
+  $('targetTag').textContent = `${ts.length} 个目标 · 有货 ${inStock}`;
+  const tb = $('targetBody');
+  if(!ts.length){
+    tb.innerHTML = '<tr><td colspan="7" class="empty-state">还没有监控目标，在下方 <b>全站商品目录</b> 中点击「监控」即可添加</td></tr>';
+  } else {
+    tb.innerHTML = ts.map(t => {
+      const remain = t.remain === null || t.remain === undefined ? null : Number(t.remain);
+      const total = t.total === null || t.total === undefined ? null : Number(t.total);
+      const pct = (remain !== null && total && total > 0) ? Math.min(100, Math.max(0, Math.round((remain / total) * 100))) : 0;
+      const costClass = !t.cost ? 'free' : t.currency === 'coin' ? 'coin' : '';
+      const switchTitle = t.auto_buy
+        ? '点击关闭该商品的自动购买'
+        : (t.bought ? '该商品已兑换过，点击重新开启' : '点击开启该商品的自动购买');
+      return `<tr>
+        <td>
+          <div class="goods-cell">
+            ${thumbHtml(t.pic, t.name, false)}
+            <div class="ginfo">
+              <a class="gname" href="${esc(openUrl)}" target="_blank" rel="noopener noreferrer" title="${esc(t.name)}">${esc(t.name)} ↗</a>
+              <span class="gid">ID ${esc((t.id || '').slice(-8))}</span>
+            </div>
+          </div>
+        </td>
+        <td><span class="pill ${esc(t.statusKind || 'off')}"><span class="dot"></span>${esc(t.statusText || '未知')}</span></td>
+        <td>
+          <div class="stock-meter">
+            <span class="stock-num">${remain !== null ? remain : '—'} <span class="dim">/ ${total !== null ? total : '—'}</span></span>
+            <div class="meter-bar"><div class="meter-fill ${t.in_stock ? 'ok' : 'warn'}" style="width:${pct}%"></div></div>
+          </div>
+        </td>
+        <td><span class="cost-tag ${costClass}">${esc(fmtCost(t.cost, t.currency))}</span></td>
+        <td class="dim num" style="font-family:var(--font-mono);font-size:12px">${t.notifiedAt ? fmtTime(t.notifiedAt) : '—'}</td>
+        <td style="text-align:center">
+          <button type="button" class="switch${t.auto_buy ? ' on' : ''}" role="switch" aria-checked="${t.auto_buy ? 'true' : 'false'}"
+            data-action="toggle-buy" data-id="${esc(t.id)}" data-name="${esc(t.name)}" title="${esc(switchTitle)}">
+            <span class="track"></span>
+          </button>
+        </td>
+        <td style="text-align:right; white-space:nowrap">
+          ${t.in_stock ? `<button type="button" class="sm emerald" data-action="buy-goods" data-id="${esc(t.id)}" data-name="${esc(t.name)}" data-cost="${esc(fmtCost(t.cost, t.currency))}">兑换</button> ` : ''}
+          <button type="button" class="sm ghost" data-action="remove-target" data-id="${esc(t.id)}">移出</button>
+        </td>
+      </tr>`;
+    }).join('');
+  }
+
+  loadGoods();
+}
+
+function renderGoodsGrid(){
+  let items = goodsCache.slice();
+  if(activeFilter === 'instock') items = items.filter(g => g.in_stock);
+  else if(activeFilter === 'watched') items = items.filter(g => targetIds.has(g.id));
+  else if(activeFilter === 'beans') items = items.filter(g => g.currency !== 'coin');
+  else if(activeFilter === 'coin') items = items.filter(g => g.currency === 'coin');
+
+  $('goodsCount').textContent = `${items.length} 件商品`;
+  if(!items.length){
+    $('goodsGrid').innerHTML = '<div class="empty-state" style="grid-column:1/-1">当前筛选条件下没有匹配的商品</div>';
+    return;
+  }
+
+  $('goodsGrid').innerHTML = items.slice(0, 60).map(g => {
+    const monitored = targetIds.has(g.id);
+    const costTxt = fmtCost(g.cost, g.currency);
+    const costClass = !g.cost ? 'free' : g.currency === 'coin' ? 'coin' : '';
+    return `<div class="gcard${g.in_stock ? ' is-instock' : ''}">
+      <div class="gcard-top">
+        ${thumbHtml(g.pic, g.name, true)}
+        <div class="gcard-title" title="${esc(g.name)}">${esc(g.name)}</div>
+      </div>
+      <div class="gcard-meta">
+        <span class="pill ${esc(g.statusKind || 'off')}"><span class="dot"></span>${esc(g.statusText || '未知')}</span>
+        <span class="gcard-remain">余量 ${g.remain ?? '—'}</span>
+      </div>
+      <div class="gcard-foot">
+        <span class="cost-tag ${costClass}">${esc(costTxt)}</span>
+        <span class="gcard-btns">
+          ${g.in_stock ? `<button type="button" class="sm emerald" data-action="buy-goods" data-id="${esc(g.id)}" data-name="${esc(g.name)}" data-cost="${esc(costTxt)}">兑换</button>` : ''}
+          ${monitored
+            ? '<button type="button" class="sm" disabled>已监控</button>'
+            : `<button type="button" class="sm" data-action="add-target" data-id="${esc(g.id)}">监控</button>`}
+        </span>
+      </div>
+    </div>`;
+  }).join('');
+}
+
+async function loadGoods(){
+  const q = $('q').value.trim();
+  $('btnClearQ').classList.toggle('show', q.length > 0);
+  $('goodsCount').textContent = '加载中…';
+  try{
+    const d = await api('/api/goods' + (q ? '?q=' + encodeURIComponent(q) : ''));
+    goodsCache = d.items || [];
+    renderGoodsGrid();
+  }catch(e){
+    $('goodsGrid').innerHTML = '<div class="empty-state" style="grid-column:1/-1">商品列表加载失败</div>';
+    $('goodsCount').textContent = '加载失败';
+  }
+}
+
+async function load(){
+  try{
+    const d = await api('/api/overview');
+    lastData = d;
+    render(d);
+  }catch(e){
+    toast('面板数据加载失败：' + e.message, 'err');
+  }
+}
+
+async function handleBuyGoods(btn, id, name, costTxt){
+  if(busy) return;
+  const ok = await confirmModal({
+    title: `确认兑换「${name}」`,
+    subtitle: `需要消耗 ${costTxt}，下单后将立即生成实物订单。`,
+    items: ['下单操作不可撤销，请确认积分/云币与收货地址无误', '将直接调用官网兑换接口'],
+    confirmText: '立即兑换',
+    tone: 'danger'
+  });
+  if(!ok) return;
+  busy = true;
+  if(btn){ btn.disabled = true; btn.textContent = '兑换中…'; }
+  try{
+    await act('buy_goods', {id});
+  }finally{
+    if(btn){ btn.disabled = false; btn.textContent = '兑换'; }
+    busy = false;
+  }
+}
+
+async function handleToggleTargetBuy(el, id, name){
+  if(busy) return;
+  const on = !el.classList.contains('on');
+  if(on){
+    const ok = await confirmModal({
+      title: `开启「${name}」自动购买`,
+      subtitle: '监控发现该商品补货时将自动触发下单。',
+      items: [
+        '商品一旦补货会立即调用下单接口',
+        '直接扣除商品所需积分，生成实物订单不可撤销',
+        '若此前兑换过该商品，本次开启会重新允许自动购买'
+      ],
+      confirmText: '确认开启',
+      tone: 'warn'
+    });
+    if(!ok) return;
+  }
+  busy = true;
+  el.classList.toggle('on', on);
+  el.setAttribute('aria-checked', on ? 'true' : 'false');
+  try{
+    await act('toggle_target_autobuy', {id, value: on});
+  }finally{
+    busy = false;
+  }
+}
+
+async function handleAddTarget(btn, id){
+  if(busy) return;
+  busy = true;
+  if(btn){ btn.disabled = true; btn.textContent = '加入中…'; }
+  try{
+    await act('add_target', {id});
+  }finally{
+    if(btn){ btn.disabled = false; btn.textContent = '监控'; }
+    busy = false;
+  }
+}
+
+async function handleRemoveTarget(btn, id){
+  if(busy) return;
+  busy = true;
+  if(btn){ btn.disabled = true; btn.textContent = '移出中…'; }
+  try{
+    await act('remove_target', {id});
+  }finally{
+    if(btn){ btn.disabled = false; btn.textContent = '移出'; }
+    busy = false;
+  }
+}
+
+// Event delegation for target table & goods catalog
+$('targetBody').addEventListener('click', e => {
+  const btn = e.target.closest('[data-action]');
+  if(!btn) return;
+  const actName = btn.dataset.action;
+  if(actName === 'toggle-buy'){
+    handleToggleTargetBuy(btn, btn.dataset.id, btn.dataset.name);
+  } else if(actName === 'buy-goods'){
+    handleBuyGoods(btn, btn.dataset.id, btn.dataset.name, btn.dataset.cost);
+  } else if(actName === 'remove-target'){
+    handleRemoveTarget(btn, btn.dataset.id);
+  }
+});
+
+$('goodsGrid').addEventListener('click', e => {
+  const btn = e.target.closest('[data-action]');
+  if(!btn) return;
+  const actName = btn.dataset.action;
+  if(actName === 'buy-goods'){
+    handleBuyGoods(btn, btn.dataset.id, btn.dataset.name, btn.dataset.cost);
+  } else if(actName === 'add-target'){
+    handleAddTarget(btn, btn.dataset.id);
+  }
+});
+
+// Filter pills
+$('filterPills').addEventListener('click', e => {
+  const pill = e.target.closest('.f-pill');
+  if(!pill) return;
+  activeFilter = pill.dataset.filter || 'all';
+  Array.from($('filterPills').children).forEach(el => {
+    const on = el === pill;
+    el.classList.toggle('active', on);
+    el.setAttribute('aria-pressed', on ? 'true' : 'false');
+  });
+  renderGoodsGrid();
+});
+
+// Topbar & Engine controls
+$('btnRefresh').onclick = async () => {
+  const b = $('btnRefresh');
+  b.classList.add('is-spinning');
+  b.disabled = true;
+  try{
+    await act('refresh');
+    await load();
+    toast('数据已强制刷新', 'ok');
+  }finally{
+    b.classList.remove('is-spinning');
+    b.disabled = false;
+  }
+};
+
+$('btnRefreshSign').onclick = () => act('refresh');
+
+$('btnSign').onclick = async () => {
+  const b = $('btnSign');
+  b.disabled = true;
+  const span = b.querySelector('span');
+  if(span) span.textContent = '执行中…';
+  try{
+    const r = await act('signin');
+    if(r.ok) load();
+  }finally{
+    b.disabled = false;
+    if(span) span.textContent = '立即签到';
+  }
+};
+
+$('btnTestNotify').onclick = () => act('test_notify');
+
+const timeInput = $('signTime');
+timeInput.addEventListener('blur', () => {
+  if(saving) return;
+  const v = timeInput.value;
+  if(!v){
+    timeInput.classList.add('invalid');
+    showFieldMsg('请先选择时间，再点击保存', 'err');
+  } else if(!/^([01]\d|2[0-3]):[0-5]\d$/.test(v)){
+    timeInput.classList.add('invalid');
+    showFieldMsg('时间格式不正确，请重新选择', 'err');
+  } else {
+    timeInput.classList.remove('invalid');
+  }
+});
+timeInput.addEventListener('input', () => {
+  timeInput.classList.remove('valid');
+});
+
+$('btnSaveTime').onclick = async () => {
+  const ti = $('signTime'), b = $('btnSaveTime');
+  const v = ti.value;
+  if(!/^([01]\d|2[0-3]):[0-5]\d$/.test(v)){
+    ti.classList.add('invalid');
+    showFieldMsg(v ? '时间格式不正确，请重新选择' : '请先选择时间，再点击保存', 'err');
+    return;
+  }
+  saving = true;
+  ti.disabled = true;
+  b.disabled = true;
+  b.textContent = '保存中…';
+  clearTimeout(fieldMsgTimer);
+  $('fieldMsg').classList.remove('show', 'err', 'ok', 'leaving');
+  try{
+    const r = await api('/api/action', {
+      method:'POST',
+      headers:{'Content-Type':'application/json'},
+      body: JSON.stringify({action:'set_schedule', time: v})
+    });
+    if(r.ok){
+      ti.classList.add('valid');
+      setTimeout(() => { ti.classList.remove('valid'); }, 1200);
+      await load();
+      const nr = (lastData.sign || {}).nextRun || '';
+      const m = /(\d{1,2}:\d{2})/.exec(nr);
+      showFieldMsg(m ? '已保存，下次执行 ' + m[1] : '已保存，下次执行时间已更新', 'ok', 2400);
+    } else {
+      ti.classList.add('invalid');
+      const reason = r.msg || '服务端拒绝了该时间';
+      showFieldMsg('保存失败：' + reason, 'err');
+      toast(reason, 'err');
+    }
+  }catch(e){
+    showFieldMsg('保存失败，请检查网络后重试', 'err');
+    toast('保存失败：' + e.message, 'err');
+  }finally{
+    b.disabled = false;
+    b.textContent = '保存';
+    ti.disabled = false;
+    saving = false;
+  }
+};
+
+async function shutdownPanel(){
+  const ok = await confirmModal({
+    title: '停止本地 UI 面板',
+    subtitle: '停止服务后当前页面将断开连接。',
+    items: ['需要再次打开时，请双击工作目录下的 start_ui.bat', '不会影响后台 Windows 计划任务运行'],
+    confirmText: '确认停止',
+    tone: 'danger'
+  });
+  if(!ok) return;
+  autoRefresh = false;
+  clearTimeout(authPollTimer);
+  clearInterval(autoRefreshTimer);
+  try{
+    await fetch('/api/action', {
+      method:'POST',
+      headers:{'Content-Type':'application/json'},
+      body: JSON.stringify({action:'shutdown'})
+    });
+  }catch(e){}
+  $('overlay').classList.add('show');
+}
+
+$('btnStop').onclick = shutdownPanel;
+$('btnAuthStop').onclick = shutdownPanel;
+
+$('btnBuyAllOn').onclick = async () => {
+  const ts = ((lastData && lastData.watch) || {}).targets || [];
+  if(!ts.length){
+    toast('监控列表为空，请先在下方添加监控商品', 'err');
+    return;
+  }
+  const ok = await confirmModal({
+    title: `开启全部 ${ts.length} 个商品的自动购买`,
+    subtitle: '监控列表中任意商品补货都将立即下单。',
+    items: [
+      '直接扣除所需积分/云币，订单生成后不可撤销',
+      '已兑换过的商品也会同步恢复自动购买资格'
+    ],
+    confirmText: '全部开启',
+    tone: 'danger'
+  });
+  if(ok) await act('toggle_all_autobuy', {value: true});
+};
+
+$('btnBuyAllOff').onclick = () => act('toggle_all_autobuy', {value: false});
+
+$('autoWrap').onclick = () => {
+  const sw = $('autoWrap');
+  autoRefresh = !autoRefresh;
+  sw.classList.toggle('on', autoRefresh);
+  sw.setAttribute('aria-checked', autoRefresh ? 'true' : 'false');
+  sw.lastElementChild.textContent = autoRefresh ? '自动刷新' : '自动刷新（停）';
+};
+
+$('q').addEventListener('input', () => {
+  $('btnClearQ').classList.toggle('show', $('q').value.trim().length > 0);
+  clearTimeout(window._qh);
+  window._qh = setTimeout(loadGoods, 260);
+});
+$('btnClearQ').onclick = () => {
+  $('q').value = '';
+  $('btnClearQ').classList.remove('show');
+  loadGoods();
+  $('q').focus();
+};
+
+$('lotteryStart').onclick = handleLotteryStart;
+$('lotteryStop').onclick = handleLotteryStop;
+$('lotteryAll').onclick = () => {
+  const available = Math.min(100, Number(lotteryData.times) || 0);
+  if(available > 0) $('lotteryCount').value = available;
+  else toast('当前没有可用抽奖次数', 'err');
+};
+$('lotteryTabs').addEventListener('click', e => {
+  const btn = e.target.closest('[data-tab]');
+  if(btn) selectLotteryTab(btn.dataset.tab);
+});
+$('lotteryPrev').onclick = () => { lotteryHistoryPage -= 1; renderLotteryHistory(); };
+$('lotteryNext').onclick = () => { lotteryHistoryPage += 1; renderLotteryHistory(); };
+
+const ACTIVE_LOGIN_STATES = new Set(['launching', 'waiting_login', 'verifying']);
+
+function setAuthLive(kind, msg, showCancel){
+  const box = $('authLiveBox');
+  if(!msg){
+    box.hidden = true;
+    return;
+  }
+  box.hidden = false;
+  box.className = 'auth-live' + (kind === 'ok' ? ' ok' : kind === 'err' ? ' err' : '');
+  $('authLiveMsg').textContent = msg;
+  $('btnCancelBrowserLogin').hidden = !showCancel;
+}
+
+function renderAuthSession(st){
+  const sess = (st && st.session) || {};
+  const btn = $('btnBrowserLogin');
+  const label = btn ? btn.querySelector('span') : null;
+  if(sess.browser_available){
+    $('authBrowserHint').textContent = `将打开独立的 ${sess.browser_name || '浏览器'} 登录窗口（不读取您日常浏览器的其他站点数据）`;
+    const isWaiting = sess.state === 'waiting_login';
+    btn.disabled = sess.state === 'launching' || sess.state === 'verifying';
+    if(label) label.textContent = isWaiting ? '切换到已打开的登录窗口' : '打开创想云登录窗口';
+  } else {
+    $('authBrowserHint').textContent = '未检测到 Microsoft Edge / Chrome，请展开下方「手动粘贴凭证」完成登录';
+    btn.disabled = true;
+    if(label) label.textContent = '打开创想云登录窗口';
+    $('manualLoginBox').open = true;
+  }
+
+  if(ACTIVE_LOGIN_STATES.has(sess.state)){
+    setAuthLive('loading', sess.message || '正在等待浏览器完成登录…', true);
+  } else if(sess.state === 'succeeded'){
+    setAuthLive('ok', sess.message || '登录成功！正在自动进入主控制界面…', false);
+  } else if(sess.state === 'failed' || sess.state === 'timeout'){
+    setAuthLive('err', sess.message || '登录未完成，请重试', false);
+  } else if(sess.state === 'cancelled'){
+    setAuthLive('err', sess.message || '已取消登录', false);
+  } else {
+    setAuthLive('', '', false);
+  }
+}
+
+function updateAccountChip(){
+  $('btnAccount').textContent = currentUidMasked ? `账号 ${currentUidMasked} · 切换` : '切换账号';
+}
+
+function showAuthGate(mode, statusData){
+  clearInterval(autoRefreshTimer);
+  autoRefreshTimer = null;
+  clearTimeout(authPollTimer);
+  authSwitchMode = mode === 'switch';
+  appReady = false;
+  $('appMain').hidden = true;
+  $('authGate').hidden = false;
+
+  const badge = $('authReasonBadge');
+  if(mode === 'expired'){
+    badge.textContent = '凭证已失效';
+    badge.className = 'auth-reason warn';
+    $('authSubtitle').textContent = '当前账户登录凭证已失效，请重新登录 crealitycloud.cn，完成后将自动返回主控制台。';
+  } else if(mode === 'switch'){
+    badge.textContent = '切换账户';
+    badge.className = 'auth-reason';
+    $('authSubtitle').textContent = currentUidMasked
+      ? `当前已登录账户 ${currentUidMasked}，您可以登录新账户替换当前配置或退出登录。`
+      : '您可以重新登录 crealitycloud.cn 以切换或刷新账户凭证。';
+  } else {
+    badge.textContent = '首次使用引导';
+    badge.className = 'auth-reason';
+    $('authSubtitle').textContent = '首次打开请先登录您的 crealitycloud.cn 账户，登录完成后将自动保存本地凭证并跳转到主控制台。';
+  }
+
+  $('authSwitchActions').hidden = !authSwitchMode;
+  if(statusData) renderAuthSession(statusData);
+  window.scrollTo({top: 0, behavior: 'auto'});
+}
+
+function enterMainUI(justLoggedIn){
+  clearTimeout(authPollTimer);
+  authPollTimer = null;
+  authSwitchMode = false;
+  appReady = true;
+  $('authGate').hidden = true;
+  $('appMain').hidden = false;
+  updateAccountChip();
+  window.scrollTo({top: 0, behavior: 'auto'});
+
+  load();
+  syncLotteryJob();
+  clearInterval(autoRefreshTimer);
+  autoRefreshTimer = setInterval(() => {
+    if(appReady && autoRefresh && !busy && !document.hidden) load();
+  }, 30000);
+  if(justLoggedIn) toast('创想云账户已登录，欢迎使用', 'ok');
+}
+
+async function pollAuthStatus(){
+  clearTimeout(authPollTimer);
+  try{
+    const st = await api('/api/auth/status');
+    if(st.uid_masked) currentUidMasked = st.uid_masked;
+    renderAuthSession(st);
+    const sessState = (st.session || {}).state;
+    const done = authSwitchMode
+      ? (sessState === 'succeeded')
+      : (st.authenticated === true || sessState === 'succeeded');
+    if(done){
+      setAuthLive('ok', '登录成功！正在自动进入主控制界面…', false);
+      setTimeout(() => enterMainUI(true), 600);
+      return;
+    }
+    if(ACTIVE_LOGIN_STATES.has(sessState)){
+      authPollTimer = setTimeout(pollAuthStatus, 1000);
+    }
+  }catch(e){
+    authPollTimer = setTimeout(pollAuthStatus, 1500);
+  }
+}
+
+async function openLoginGate(mode){
+  try{
+    const st = await api('/api/auth/status');
+    if(st.uid_masked) currentUidMasked = st.uid_masked;
+    showAuthGate(mode, st);
+    if(ACTIVE_LOGIN_STATES.has((st.session || {}).state)){
+      pollAuthStatus();
+    }
+  }catch(e){
+    showAuthGate(mode, null);
+  }
+}
+
+$('btnAccount').onclick = () => openLoginGate('switch');
+$('btnAuthBack').onclick = () => enterMainUI(false);
+
+async function handleLogout(){
+  const ok = await confirmModal({
+    title: '退出登录并清理本地数据',
+    subtitle: '将自动删除本地保存的账号凭证、监控配置、运行状态与日志。',
+    items: [
+      '删除 config.json（登录凭证与设备 ID）、goods_watch.json（监控商品与收货地址 ID）',
+      '删除 watch_state.json、signin.log、watch.log 及临时登录浏览器目录',
+      '退出后自动签到、库存监控和批量抽奖将暂停，直至重新登录'
+    ],
+    confirmText: '确认退出并清理',
+    tone: 'danger'
+  });
+  if(!ok) return;
+  try{
+    const r = await api('/api/action', {
+      method:'POST',
+      headers:{'Content-Type':'application/json'},
+      body: JSON.stringify({action:'auth_logout'})
+    });
+    if(r.ok){
+      currentUidMasked = '';
+      clearInterval(autoRefreshTimer);
+      autoRefreshTimer = null;
+      toast(r.msg || '已退出登录并清理本地账户数据', 'ok');
+      const st = await api('/api/auth/status');
+      showAuthGate('no_config', st);
+    }
+  }catch(e){
+    toast('退出失败：' + e.message, 'err');
+  }
+}
+
+$('btnLogoutTop').onclick = handleLogout;
+$('btnAuthLogout').onclick = handleLogout;
+
+$('btnBrowserLogin').onclick = async () => {
+  const btn = $('btnBrowserLogin');
+  const label = btn.querySelector('span');
+  const recalling = label && label.textContent === '切换到已打开的登录窗口';
+  btn.disabled = true;
+  if(!recalling){
+    setAuthLive('loading', '正在启动浏览器登录窗口…', false);
+  }
+  try{
+    const r = await api('/api/action', {
+      method:'POST',
+      headers:{'Content-Type':'application/json'},
+      body: JSON.stringify({action:'auth_start_browser'})
+    });
+    if(r.session) renderAuthSession({session: r.session});
+    if(r.ok){
+      if(r.already_running) toast(r.msg || '已将登录窗口置于最前', 'ok');
+      pollAuthStatus();
+    } else {
+      setAuthLive('err', r.msg || '无法打开浏览器登录窗口', false);
+      btn.disabled = false;
+    }
+  }catch(e){
+    setAuthLive('err', '启动失败：' + e.message, false);
+    btn.disabled = false;
+  }
+};
+
+$('btnCancelBrowserLogin').onclick = async () => {
+  clearTimeout(authPollTimer);
+  try{
+    const r = await api('/api/action', {
+      method:'POST',
+      headers:{'Content-Type':'application/json'},
+      body: JSON.stringify({action:'auth_cancel_browser'})
+    });
+    renderAuthSession({session: r.session || {state:'cancelled', message:'已取消浏览器登录', browser_available:true}});
+  }catch(e){
+    toast('取消请求失败：' + e.message, 'err');
+  }
+};
+
+$('btnManualLogin').onclick = async () => {
+  const btn = $('btnManualLogin');
+  const raw_cookie = $('inputRawCookie').value.trim();
+  const model_token = $('inputToken').value.trim();
+  const model_user_id = $('inputUid').value.trim();
+  if(!raw_cookie && (!model_token || !model_user_id)){
+    toast('请粘贴 document.cookie 或同时填写 model_token 与 model_user_id', 'err');
+    return;
+  }
+  btn.disabled = true;
+  btn.textContent = '验证中…';
+  try{
+    const r = await api('/api/action', {
+      method:'POST',
+      headers:{'Content-Type':'application/json'},
+      body: JSON.stringify({action:'auth_manual_login', raw_cookie, model_token, model_user_id})
+    });
+    if(r.ok){
+      currentUidMasked = r.uid_masked || currentUidMasked;
+      $('inputRawCookie').value = '';
+      $('inputToken').value = '';
+      $('inputUid').value = '';
+      setAuthLive('ok', r.msg || '登录验证成功，正在进入控制台…', false);
+      setTimeout(() => enterMainUI(true), 500);
+    } else {
+      setAuthLive('err', r.msg || '凭证验证失败', false);
+      toast(r.msg || '凭证验证失败', 'err');
+    }
+  }catch(e){
+    setAuthLive('err', '验证请求失败：' + e.message, false);
+    toast('验证请求失败：' + e.message, 'err');
+  }finally{
+    btn.disabled = false;
+    btn.textContent = '验证并进入控制台';
+  }
+};
+
+async function boot(){
+  try{
+    const st = await api('/api/auth/status');
+    if(st.uid_masked) currentUidMasked = st.uid_masked;
+    if(st.authenticated){
+      enterMainUI(false);
+    } else {
+      showAuthGate(st.reason || 'no_config', st);
+      if(ACTIVE_LOGIN_STATES.has((st.session || {}).state)){
+        pollAuthStatus();
+      }
+    }
+  }catch(e){
+    showAuthGate('no_config', null);
+    setAuthLive('err', '无法连接本地面板服务，请确认 ui_server.py 正在运行', false);
+  }
+}
+
+boot();
+</script>
+</body>
+</html>

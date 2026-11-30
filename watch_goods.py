@@ -1,0 +1,687 @@
+#!/usr/bin/env python3
+# -*- coding: utf-8 -*-
+"""
+创想云兑换商城 - 到货监控 + Windows 通知（可选自动购买）
+
+用法：
+    python watch_goods.py --once      只检查一次（计划任务频繁唤起时由脚本自行节流）
+    python watch_goods.py             常驻轮询
+    python watch_goods.py --test-toast 仅测试通知是否正常
+
+防风控节流（goods_watch.json）：
+    poll_interval          基准轮询间隔秒（默认 180）
+    poll_jitter            间隔随机抖动比例 ±（默认 0.3）
+    quiet_start/quiet_end  夜间降频窗口小时（默认 0-7 点，相等视为关闭）
+    quiet_interval         夜间窗口的最小间隔秒（默认 600）
+    backoff_pause_minutes  连续失败后的基础暂停分钟（默认 10，逐次翻倍封顶 60）
+自动购买（每个监控商品独立开关）：
+    targets[].auto_buy     该商品是否自动下单（面板「监控中的商品」逐项开启，默认关闭）
+    auto_buy               已废弃：仅兼容老配置——targets 缺少 auto_buy 时继承此值
+    buy_cooldown           单商品下单失败后的冷却秒（默认 300）
+    buy_daily_limit        单商品每日自动下单尝试上限（默认 10，0 为不限）
+    stop_buy_after_success 已废弃：改为按商品处理——某商品兑换成功后仅该商品停买
+仅依赖 Python 标准库。
+"""
+
+import copy
+import json
+import os
+import random
+import subprocess
+import sys
+import time
+import tempfile
+import urllib.request
+from datetime import datetime
+
+BASE_DIR = os.path.dirname(os.path.abspath(__file__))
+WATCH_CFG = os.path.join(BASE_DIR, "goods_watch.json")
+WATCH_CFG_EXAMPLE = os.path.join(BASE_DIR, "goods_watch.example.json")
+STATE_PATH = os.path.join(BASE_DIR, "watch_state.json")
+LOG_PATH = os.path.join(BASE_DIR, "watch.log")
+
+DEFAULT_WATCH_CFG = {
+    "poll_interval": 180,
+    "poll_jitter": 0.3,
+    "quiet_start": 0,
+    "quiet_end": 7,
+    "quiet_interval": 600,
+    "backoff_pause_minutes": 10,
+    "auto_buy": False,
+    "buy_cooldown": 300,
+    "buy_daily_limit": 10,
+    "use_popup": True,
+    "notify_cooldown": 600,
+    "address_id": "",
+    "open_url": "https://www.crealitycloud.cn/shop-center/eshop",
+    "targets": [],
+}
+
+sys.path.insert(0, BASE_DIR)
+from creality_checkin import (  # noqa: E402
+    load_config, call_api, build_headers, HOST, CODE_INVALID_TOKEN,
+)
+
+LIST_API = "/api/rest/lottery/eshop/goods/list"
+BUY_API = "/api/cxy/v2/goods/buy"
+ADDR_API = "/api/cxy/v2/user/userAddressList"
+INFO_API = "/api/cxy/v3/user/getInfo"
+
+try:
+    sys.stdout.reconfigure(encoding="utf-8", errors="replace")
+except Exception:
+    pass
+
+USE_POPUP = True   # 是否同时弹置顶浮窗（由 goods_watch.json 的 use_popup 控制）
+
+# ---------------- 防风控节流与自动购买保险：状态键 ----------------
+NEXT_CHECK_KEY = "_next_check"      # 下次应发起真实检查的时间戳
+BACKOFF_KEY = "_backoff"            # {"fails", "episodes", "pause_until"}
+DISABLED_KEY = "_buy_disabled"      # 旧版全局停购标记：只用于兼容老配置，不再写入
+MISSING_KEY = "_missing_logged"     # 商品缺失提醒去重 {gid: ts}
+MAX_FAILURES = 3                    # 连续失败多少次进入暂停
+
+
+def log(msg):
+    line = "[%s] %s" % (datetime.now().strftime("%Y-%m-%d %H:%M:%S"), msg)
+    # 先落盘：pythonw 下无控制台，print 可能抛异常
+    try:
+        with open(LOG_PATH, "a", encoding="utf-8") as f:
+            f.write(line + "\n")
+    except Exception:
+        pass
+    try:
+        if sys.stdout is not None:
+            print(line)
+    except Exception:
+        pass
+
+
+def ensure_watch_cfg(cfg_path=None, example_path=None):
+    """若监控配置文件缺失，从示例模板或安全默认字典原子初始化。"""
+    target = cfg_path or WATCH_CFG
+    example = example_path or WATCH_CFG_EXAMPLE
+    if os.path.exists(target):
+        return None
+    data = None
+    if example and os.path.exists(example):
+        try:
+            with open(example, "r", encoding="utf-8") as f:
+                data = json.load(f)
+        except Exception:
+            data = None
+    if not isinstance(data, dict):
+        data = copy.deepcopy(DEFAULT_WATCH_CFG)
+    try:
+        parent = os.path.dirname(os.path.abspath(target))
+        if parent and not os.path.exists(parent):
+            os.makedirs(parent, exist_ok=True)
+        tmp = target + ".tmp"
+        with open(tmp, "w", encoding="utf-8") as f:
+            json.dump(data, f, ensure_ascii=False, indent=2)
+        os.replace(tmp, target)
+        log("已从模板初始化 goods_watch.json")
+    except Exception:
+        return data
+    return data
+
+
+def load_watch_cfg():
+    fallback = ensure_watch_cfg(WATCH_CFG, WATCH_CFG_EXAMPLE)
+    if os.path.exists(WATCH_CFG):
+        try:
+            with open(WATCH_CFG, "r", encoding="utf-8") as f:
+                return json.load(f)
+        except Exception:
+            pass
+    return fallback if isinstance(fallback, dict) else copy.deepcopy(DEFAULT_WATCH_CFG)
+
+
+def load_state():
+    if os.path.exists(STATE_PATH):
+        try:
+            with open(STATE_PATH, "r", encoding="utf-8") as f:
+                return json.load(f)
+        except Exception:
+            pass
+    return {}
+
+
+def save_state(state):
+    try:
+        with open(STATE_PATH, "w", encoding="utf-8") as f:
+            json.dump(state, f, ensure_ascii=False, indent=2)
+    except Exception:
+        pass
+
+
+# ---------------- Windows 通知 ----------------
+
+TOAST_PS = r"""
+$ErrorActionPreference = 'Stop'
+[Windows.UI.Notifications.ToastNotificationManager, Windows.UI.Notifications, ContentType = WindowsRuntime] | Out-Null
+[Windows.Data.Xml.Dom.XmlDocument, Windows.Data.Xml.Dom.XmlDocument, ContentType = WindowsRuntime] | Out-Null
+$xmlText = [IO.File]::ReadAllText($env:TOAST_XML, [Text.Encoding]::UTF8)
+$xml = New-Object Windows.Data.Xml.Dom.XmlDocument
+$xml.LoadXml($xmlText)
+$toast = New-Object Windows.UI.Notifications.ToastNotification $xml
+$appId = $env:TOAST_APPID
+if (-not $appId) { $appId = 'CrealityCloudWatch' }
+[Windows.UI.Notifications.ToastNotificationManager]::CreateToastNotifier($appId).Show($toast)
+"""
+
+
+POPUP_PS = r"""
+Add-Type -AssemblyName System.Windows.Forms
+Add-Type -AssemblyName System.Drawing
+$title = $env:NOTIFY_TITLE
+$body = $env:NOTIFY_BODY
+$f = New-Object System.Windows.Forms.Form
+$f.FormBorderStyle = 'None'
+$f.StartPosition = 'Manual'
+$f.TopMost = $true
+$f.ShowInTaskbar = $false
+$f.Width = 460; $f.Height = 168
+$wa = [System.Windows.Forms.Screen]::PrimaryScreen.WorkingArea
+$f.Left = $wa.Right - $f.Width - 24
+$f.Top = $wa.Bottom - $f.Height - 24
+$f.BackColor = [System.Drawing.Color]::FromArgb(30, 30, 34)
+$t = New-Object System.Windows.Forms.Label
+$t.Text = $title
+$t.Font = New-Object System.Drawing.Font('Microsoft YaHei UI', 12, [System.Drawing.FontStyle]::Bold)
+$t.ForeColor = [System.Drawing.Color]::FromArgb(90, 220, 160)
+$t.AutoSize = $false; $t.Left = 18; $t.Top = 16; $t.Width = 424; $t.Height = 30
+$b = New-Object System.Windows.Forms.Label
+$b.Text = $body
+$b.Font = New-Object System.Drawing.Font('Microsoft YaHei UI', 10)
+$b.ForeColor = [System.Drawing.Color]::White
+$b.AutoSize = $false; $b.Left = 18; $b.Top = 52; $b.Width = 424; $b.Height = 90
+$f.Controls.Add($t); $f.Controls.Add($b)
+$tm = New-Object System.Windows.Forms.Timer
+$tm.Interval = 15000
+$tm.Add_Tick({ $tm.Stop(); $f.Close() })
+$f.Add_Shown({ $tm.Start(); [System.Media.SystemSounds]::Exclamation.Play() })
+[void]$f.ShowDialog()
+"""
+
+
+def _xml_escape(s):
+    return (str(s).replace("&", "&amp;").replace("<", "&lt;")
+            .replace(">", "&gt;").replace('"', "&quot;"))
+
+
+def notify_popup(title, body):
+    """右下角置顶浮窗，15 秒自动关闭。不依赖通知中心，必定可见"""
+    try:
+        env = dict(os.environ)
+        env["NOTIFY_TITLE"] = str(title)
+        env["NOTIFY_BODY"] = str(body)
+        r = subprocess.Popen(
+            ["powershell.exe", "-NoProfile", "-NonInteractive", "-WindowStyle", "Hidden",
+             "-ExecutionPolicy", "Bypass", "-Command", POPUP_PS],
+            env=env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+        )
+        return r
+    except Exception as e:
+        log("浮窗通知失败：%s" % e)
+        return None
+
+
+def notify(title, body, url=""):
+    """系统通知：先弹置顶浮窗（必可见），再尝试 WinRT Toast"""
+    if USE_POPUP:
+        notify_popup(title, body)
+    actions = ""
+    if url:
+        actions = ('<actions><action content="打开兑换商城" '
+                   'activationType="protocol" arguments="%s"/></actions>' % _xml_escape(url))
+    xml = (
+        '<toast duration="long">'
+        '<visual><binding template="ToastGeneric">'
+        '<text>%s</text><text>%s</text>'
+        '</binding></visual>'
+        '<audio src="ms-winsoundevent:Notification.Reminder"/>'
+        '%s</toast>' % (_xml_escape(title), _xml_escape(body), actions)
+    )
+    path = None
+    try:
+        fd, path = tempfile.mkstemp(suffix=".xml")
+        with os.fdopen(fd, "w", encoding="utf-8") as f:
+            f.write(xml)
+        env = dict(os.environ, TOAST_XML=path)
+        r = subprocess.run(
+            ["powershell.exe", "-NoProfile", "-NonInteractive",
+             "-ExecutionPolicy", "Bypass", "-Command", TOAST_PS],
+            env=env, capture_output=True, timeout=30,
+            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+        )
+        if r.returncode == 0:
+            return True
+        log("Toast 失败，降级为 msg：%s" % r.stderr.decode("utf-8", "replace")[:200])
+    except Exception as e:
+        log("Toast 异常：%s" % e)
+    finally:
+        if path and os.path.exists(path):
+            try:
+                os.remove(path)
+            except Exception:
+                pass
+    try:
+        subprocess.run(["msg", "*", "/TIME:120", "%s - %s" % (title, body)],
+                       capture_output=True, timeout=15)
+        return True
+    except Exception as e:
+        log("msg 也失败：%s" % e)
+        return False
+
+
+# ---------------- 数据获取 ----------------
+
+def fetch_goods(cfg, targets=None):
+    """分页拉商品列表；给出 targets 时，凑齐目标商品即提前停止翻页。
+    返回 (goods, err)：err 取值 None / "token" / "network"。"""
+    want = {str(t.get("id")) for t in (targets or []) if t.get("id")}
+    goods = {}
+    for page in range(1, 7):
+        r = call_api(cfg, LIST_API, {"page": page, "pageSize": 20})
+        if r.get("code") == CODE_INVALID_TOKEN:
+            return None, "token"
+        if r.get("code") != 0:
+            return None, "network"
+        lst = (r.get("result") or {}).get("list") or []
+        if not lst:
+            break
+        for g in lst:
+            goods[g["id"]] = g
+        if want and want.issubset({str(k) for k in goods.keys()}):
+            break
+    return goods, None
+
+
+def fetch_all_goods(cfg):
+    """兼容旧调用：分页拉全部商品"""
+    return fetch_goods(cfg, None)
+
+
+def is_in_stock(g):
+    """stockStatus=1 且剩余可兑数 > 0（部分商品 currentQuanity 为 null，以状态为准）"""
+    if g.get("stockStatus") != 1:
+        return False
+    q = g.get("currentQuanity")
+    return True if q is None else q > 0
+
+
+def get_balance(cfg):
+    res = (call_api(cfg, INFO_API, {}).get("result") or {}).get("walletUserInfo") or {}
+    return res.get("kwbeans")
+
+
+def resolve_buy_address(cfg, wcfg):
+    """取下单用的完整收货地址对象。
+
+    官网前端（sureOrder 组件）下单时 address 传的是 userAddressList
+    返回的整个地址对象（含 id/name/phone/province/city/... ），
+    只传地址 id 会被服务端判定 Invalid Parameter（code=1）。
+    优先使用 goods_watch.json 配置的 address_id 匹配，否则用默认地址。
+    """
+    res = (call_api(cfg, ADDR_API, {}).get("result") or {}).get("list") or []
+    if not res:
+        return None
+    want = str(wcfg.get("address_id") or "").strip()
+    if want:
+        for a in res:
+            if str(a.get("id")) == want:
+                return a
+        log("配置的 address_id=%s 未在地址列表中找到，改用默认地址" % want)
+    for a in res:
+        if a.get("isDefault") == 2:
+            return a
+    return res[0]
+
+
+def try_buy(cfg, g, address):
+    cost = g.get("kwBeans") or 0
+    bal = get_balance(cfg)
+    log("下单前检查：积分余额=%s，商品需=%s" % (bal, cost))
+    if bal is not None and bal < cost:
+        log("积分不足，放弃下单")
+        return {"code": -2, "msg": "积分不足"}
+    if not address or not address.get("id"):
+        log("无收货地址，放弃下单")
+        return {"code": -3, "msg": "无收货地址"}
+    r = call_api(cfg, BUY_API, {
+        "id": g["id"], "address": address, "remark": "", "buyNum": 1,
+    })
+    log("下单返回（地址id=%s）：%s" % (address.get("id"),
+        json.dumps(r, ensure_ascii=False)[:400]))
+    return r
+
+
+# ---------------- 节流与退避 ----------------
+
+def in_quiet_hours(wcfg, hour=None):
+    """是否处于夜间降频窗口（quiet_start..quiet_end，支持跨午夜；相等视为关闭）"""
+    qs = wcfg.get("quiet_start", 0)
+    qe = wcfg.get("quiet_end", 7)
+    if qs is None or qe is None or int(qs) == int(qe):
+        return False
+    hour = time.localtime().tm_hour if hour is None else int(hour)
+    qs, qe = int(qs), int(qe)
+    if qs < qe:
+        return qs <= hour < qe
+    return hour >= qs or hour < qe
+
+
+def next_interval(wcfg, now=None):
+    """下一次检查间隔（秒）：基准 ± poll_jitter 抖动，夜间窗口放大到 quiet_interval"""
+    lt = time.localtime(now) if now else time.localtime()
+    base = max(30, int(wcfg.get("poll_interval", 180)))
+    quiet = in_quiet_hours(wcfg, lt.tm_hour)
+    if quiet:
+        base = max(base, int(wcfg.get("quiet_interval", 600)))
+    jitter = min(0.5, max(0.0, float(wcfg.get("poll_jitter", 0.3))))
+    return random.uniform(base * (1.0 - jitter), base * (1.0 + jitter)), quiet
+
+
+def schedule_next(state, wcfg):
+    """写入下一次应检查的时间戳，返回 (间隔秒, 是否夜间窗口)"""
+    interval, quiet = next_interval(wcfg)
+    state[NEXT_CHECK_KEY] = int(time.time() + interval)
+    return interval, quiet
+
+
+def note_failure(state, wcfg):
+    """记一次失败；连续 MAX_FAILURES 次进入暂停（时长按回合指数翻倍，封顶 60 分钟）。
+    返回 (是否进入暂停, 暂停分钟数)。"""
+    b = state.setdefault(BACKOFF_KEY, {})
+    b["fails"] = int(b.get("fails") or 0) + 1
+    if b["fails"] < MAX_FAILURES:
+        return False, 0
+    base = max(1, int(wcfg.get("backoff_pause_minutes", 10)))
+    episodes = int(b.get("episodes") or 0)
+    pause = min(base * (2 ** episodes), 60)
+    b["episodes"] = episodes + 1
+    b["fails"] = 0
+    b["pause_until"] = int(time.time()) + pause * 60
+    return True, pause
+
+
+def note_success(state):
+    """检查成功：清空退避计数"""
+    state.pop(BACKOFF_KEY, None)
+
+
+def backoff_remaining(state):
+    """退避暂停剩余秒数（0 表示未在暂停中）"""
+    b = state.get(BACKOFF_KEY) or {}
+    return max(0, int(b.get("pause_until") or 0) - int(time.time()))
+
+
+def clear_buy_disabled():
+    """清除旧版「成功兑换后全局停购」标记（面板开启任何商品自动购买时调用）"""
+    state = load_state()
+    if DISABLED_KEY in state:
+        state.pop(DISABLED_KEY, None)
+        save_state(state)
+        return True
+    return False
+
+
+def target_auto_buy(wcfg, t, state=None):
+    """单个商品是否开启自动购买。
+
+    以 targets[].auto_buy 为准；老配置没有该字段时继承旧的全局 auto_buy，
+    并受旧版全局停购标记影响，保持升级前的行为不变。
+    """
+    v = t.get("auto_buy")
+    if v is not None:
+        return bool(v)
+    if isinstance(state, dict) and state.get(DISABLED_KEY):
+        return False
+    return bool(wcfg.get("auto_buy"))
+
+
+def enabled_targets(wcfg, state=None):
+    """已开启自动购买的监控目标"""
+    return [t for t in (wcfg.get("targets") or []) if target_auto_buy(wcfg, t, state)]
+
+
+def set_target_auto_buy(wcfg, gid, value, state=None):
+    """设置单个商品的自动购买开关（只改内存中的配置，落盘由调用方负责）。
+
+    顺带把老配置里靠全局 auto_buy 继承的项固化成显式值，
+    避免之后调整全局字段时悄悄改变其他商品的开关。
+    """
+    targets = wcfg.get("targets") or []
+    if not any(t.get("id") == gid for t in targets):
+        return False
+    for t in targets:
+        if "auto_buy" not in t:
+            t["auto_buy"] = target_auto_buy(wcfg, t, state)
+        if t.get("id") == gid:
+            t["auto_buy"] = bool(value)
+    return True
+
+
+def set_all_auto_buy(wcfg, value, state=None):
+    """批量设置所有监控商品的自动购买开关，返回监控商品数量"""
+    targets = wcfg.get("targets") or []
+    for t in targets:
+        if "auto_buy" not in t:
+            t["auto_buy"] = target_auto_buy(wcfg, t, state)
+        t["auto_buy"] = bool(value)
+    return len(targets)
+
+
+# ---------------- 主循环 ----------------
+
+def check_once(cfg, wcfg, state):
+    """一轮真实检查。返回 "ok" / "network" / "token"。"""
+    targets = wcfg.get("targets") or []
+    goods, err = fetch_goods(cfg, targets)
+    if err == "token":
+        log("登录凭证失效（code=4），请更新 config.json 的 model_token")
+        notify("创想云监控已停止", "登录凭证已失效，请更新 config.json 中的 model_token")
+        return "token"
+    if err == "network":
+        log("接口请求失败（网络异常/HTTP 5xx/429），本轮计入连续失败")
+        return "network"
+
+    target_ids = {str(t.get("id")) for t in targets}
+    changed = False
+    now_ts = int(time.time())
+    for t in targets:
+        gid = t.get("id")
+        g = goods.get(gid)
+        if not g:
+            missing_log = state.setdefault(MISSING_KEY, {})
+            if now_ts - int(missing_log.get(gid) or 0) > 86400:
+                log("未找到商品 %s（%s），可能已下架（24 小时内不重复提示）" % (gid, t.get("name", "")))
+                missing_log[gid] = now_ts
+                changed = True
+            continue
+
+        st = state.setdefault(gid, {"in_stock": False, "notified_at": 0, "bought": False})
+        stock = is_in_stock(g)
+        remain = g.get("currentQuanity")
+        name = g.get("name") or t.get("name") or gid
+
+        if not stock:
+            if st.get("in_stock"):
+                log("%s 又缺货了" % name)
+                st["in_stock"] = False
+                changed = True
+            continue
+
+        # 有货
+        if not st.get("in_stock"):
+            st["in_stock"] = True
+            changed = True
+            log("★ 检测到到货：%s，剩余 %s，需 %s 积分" % (name, remain, g.get("kwBeans")))
+            cooldown = int(wcfg.get("notify_cooldown", 600))
+            quiet = time.time() - int(st.get("notified_at") or 0) < cooldown
+            if quiet:
+                log("距上次提醒 %d 秒，处于 %d 秒冷却期内，本轮不弹窗"
+                    % (int(time.time() - int(st.get("notified_at") or 0)), cooldown))
+            else:
+                notify("创想云到货提醒",
+                       "%s 已补货，剩余 %s 件，需 %s 积分" % (name, remain, g.get("kwBeans")),
+                       wcfg.get("open_url", ""))
+                st["notified_at"] = int(time.time())
+
+        if target_auto_buy(wcfg, t, state) and not st.get("bought"):
+            today = time.strftime("%Y-%m-%d")
+            attempts = int(st.get("buy_attempts") or 0) if st.get("buy_attempts_date") == today else 0
+            limit = int(wcfg.get("buy_daily_limit", 10))
+            cooldown = int(wcfg.get("buy_cooldown", 300))
+
+            if limit > 0 and attempts >= limit:
+                if st.get("limit_logged") != today:
+                    log("%s 今日自动下单尝试已达上限（%d 次），今天不再尝试" % (name, attempts))
+                    st["limit_logged"] = today
+                    changed = True
+                continue
+            if now_ts - int(st.get("last_buy_at") or 0) < cooldown:
+                if not st.get("cooldown_logged"):
+                    log("%s 距上次自动下单尝试不足 %d 秒，冷却中本轮跳过" % (name, cooldown))
+                    st["cooldown_logged"] = True
+                    changed = True
+                continue
+
+            addr = resolve_buy_address(cfg, wcfg)
+            r = try_buy(cfg, g, addr)
+            st["buy_attempts_date"] = today
+            st["buy_attempts"] = attempts + 1
+            st["last_buy_at"] = now_ts
+            st["cooldown_logged"] = False
+            changed = True
+            if r.get("code") == 0:
+                st["bought"] = True
+                log("自动下单成功：%s（该商品自动购买已停止，其他商品不受影响）" % name)
+                notify("创想云自动兑换成功",
+                       "%s 已下单，扣除 %s 积分；该商品自动购买已停止" % (name, g.get("kwBeans")), "")
+            else:
+                log("自动下单未成功：%s（%d 秒冷却后再试）" % (r.get("msg"), cooldown))
+
+    missing_log = state.get(MISSING_KEY)
+    if isinstance(missing_log, dict):
+        pruned = {k: v for k, v in missing_log.items() if k in target_ids}
+        if len(pruned) != len(missing_log):
+            state[MISSING_KEY] = pruned
+            changed = True
+
+    if changed:
+        save_state(state)
+    return "ok"
+
+
+def only_instance():
+    """单实例保护：Windows 命名互斥体，已有实例则返回 None"""
+    try:
+        import ctypes
+        from ctypes import wintypes
+        k32 = ctypes.WinDLL("kernel32", use_last_error=True)
+        k32.CreateMutexW.restype = wintypes.HANDLE
+        k32.CreateMutexW.argtypes = [wintypes.LPVOID, wintypes.BOOL, wintypes.LPCWSTR]
+        handle = k32.CreateMutexW(None, False, "Local\\CrealityGoodsWatchMutex")
+        if not handle:
+            return None
+        if ctypes.get_last_error() == 183:  # ERROR_ALREADY_EXISTS
+            return None
+        return handle
+    except Exception as e:
+        log("单实例检测失败（忽略继续）：%s" % e)
+        return True
+
+
+def run_scheduled_cycle(cfg, wcfg, state):
+    """一轮调度：退避/到点判断 → 真实检查 → 记账并保存状态。
+
+    --once（计划任务每分钟唤起）与常驻轮询共用。未到点或退避中静默跳过，
+    实际请求节奏由 watch_state.json 的 _next_check/_backoff 控制，
+    因此外部调度器触发多频繁都不会放大对服务端的请求量。
+    返回 "ok" / "network" / "token" / "skip"。
+    """
+    if backoff_remaining(state) > 0:
+        return "skip"
+    if time.time() < int(state.get(NEXT_CHECK_KEY) or 0):
+        return "skip"
+
+    schedule_next(state, wcfg)
+    base = max(30, int(wcfg.get("poll_interval", 180)))
+    log("==== 检查开始（基准 %ss%s）===="
+        % (base, "，夜间降频窗口" if in_quiet_hours(wcfg) else ""))
+
+    status = "network"
+    try:
+        status = check_once(cfg, wcfg, state)
+    except Exception:
+        import traceback
+        log("本轮异常：%s" % traceback.format_exc().replace("\n", " | ")[:600])
+        status = "network"
+
+    if status == "token":
+        return "token"
+    if status == "ok":
+        note_success(state)
+    else:
+        entered, pause = note_failure(state, wcfg)
+        if entered:
+            log("连续失败 %d 次，进入 %d 分钟退避暂停" % (MAX_FAILURES, pause))
+            notify("创想云监控已暂停",
+                   "连续 %d 次请求失败，暂停 %d 分钟后自动恢复" % (MAX_FAILURES, pause), "")
+    save_state(state)
+    return status
+
+
+def main():
+    global USE_POPUP
+    try:
+        cfg = load_config()
+    except SystemExit:
+        if sys.stdout is None:
+            log("未检测到有效的 config.json，监控已退出")
+            notify("创想云监控未启动",
+                   "未检测到有效的 config.json，请先启动 Web 控制台完成登录或参考 config.example.json 配置",
+                   "")
+        raise
+    wcfg = load_watch_cfg()
+    USE_POPUP = bool(wcfg.get("use_popup", True))
+
+    if "--test-toast" in sys.argv:
+        log("测试通知…")
+        notify("创想云监控", "这是一条测试通知，看到说明系统通知正常", wcfg.get("open_url", ""))
+        return
+
+    if "--test-popup" in sys.argv:
+        log("测试浮窗…")
+        notify_popup("创想云到货提醒", "示例商品已补货，剩余 10 件，需 100 积分")
+        return
+
+    if "--once" in sys.argv:
+        run_scheduled_cycle(cfg, wcfg, load_state())
+        return
+
+    guard = only_instance()
+    if guard is None:
+        log("已有监控实例在运行，本进程退出")
+        return
+    base = max(30, int(wcfg.get("poll_interval", 180)))
+    state = load_state()
+    targets = wcfg.get("targets") or []
+    log("==== 监控启动，基准间隔 %ss（±%d%% 抖动，夜间 %s-%s 点降频），自动购买 %d/%d 个商品 ===="
+        % (base, int(float(wcfg.get("poll_jitter", 0.3)) * 100),
+           int(wcfg.get("quiet_start", 0)), int(wcfg.get("quiet_end", 7)),
+           len(enabled_targets(wcfg, state)), len(targets)))
+    while True:
+        status = run_scheduled_cycle(cfg, wcfg, state)
+        if status == "token":
+            return
+        wait = backoff_remaining(state)
+        if wait <= 0:
+            wait = max(5, int(state.get(NEXT_CHECK_KEY) or 0) - time.time())
+        time.sleep(min(wait, 1800))
+
+
+if __name__ == "__main__":
+    main()

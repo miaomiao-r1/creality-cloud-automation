@@ -1,0 +1,8 @@
+{
+  "model_token": "YOUR_MODEL_TOKEN_HERE",
+  "model_user_id": "YOUR_MODEL_USER_ID_HERE",
+  "device_id": "",
+  "random_delay_minutes": 15,
+  "retry_attempts": 6,
+  "retry_delay": 60
+}

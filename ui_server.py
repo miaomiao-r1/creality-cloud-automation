@@ -1,0 +1,1032 @@
+#!/usr/bin/env python3
+# -*- coding: utf-8 -*-
+"""
+创想云自动化 · 本地可视化面板
+
+用法：
+    python ui_server.py            启动并自动打开浏览器
+    python ui_server.py --no-open  只启动服务
+
+访问：http://127.0.0.1:8765
+仅监听 127.0.0.1，不对局域网暴露。凭证仍由 config.json 读取，页面不返回任何 token。
+"""
+
+import json
+import os
+import re
+import secrets
+import subprocess
+import sys
+import threading
+import time
+import webbrowser
+from datetime import datetime
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from urllib.parse import urlparse, parse_qs, urlencode
+
+BASE_DIR = os.path.dirname(os.path.abspath(__file__))
+sys.path.insert(0, BASE_DIR)
+
+import creality_checkin as cc          # noqa: E402
+import watch_goods as wg               # noqa: E402
+import lottery as lottery_engine        # noqa: E402
+import auth_manager                     # noqa: E402
+
+PORT = 8765
+UI_DIR = os.path.join(BASE_DIR, "ui")
+WATCH_CFG_PATH = os.path.join(BASE_DIR, "goods_watch.json")
+
+TASK_SIGN = "CrealityDailySignin"
+TASK_WATCH = "CrealityGoodsWatch"
+
+_lock = threading.Lock()
+_cache = {}          # key -> (ts, value)
+CACHE_TTL = 300   # 面板数据缓存 TTL：降低对服务端的请求频率（页面"刷新"按钮会强制清缓存）
+
+STATUS_TEXT = {1: "有货", 2: "补货中", 0: "已下架"}
+STATUS_KIND = {1: "ok", 2: "warn", 0: "off"}
+
+
+# ---------------- 基础设施 ----------------
+
+def now_str():
+    return datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+
+
+def say(msg):
+    """pythonw 下 sys.stdout 为 None，直接 print 会抛异常"""
+    try:
+        if sys.stdout is not None:
+            print(msg)
+            sys.stdout.flush()
+    except Exception:
+        pass
+
+
+def cfg_or_none():
+    """静默读取有效配置；缺失或未填凭证时不写 signin.log。"""
+    path = cc.CONFIG_PATH
+    if not path or not os.path.exists(path):
+        return None
+    try:
+        with open(path, "r", encoding="utf-8") as f:
+            cfg = json.load(f)
+    except Exception:
+        return None
+    if not isinstance(cfg, dict):
+        return None
+    token = str(cfg.get("model_token", "")).strip()
+    uid = str(cfg.get("model_user_id", "")).strip()
+    if cc.is_placeholder(token) or cc.is_placeholder(uid):
+        return None
+    if str(cfg.get("device_id") or "").strip():
+        return cfg
+    try:
+        return cc.load_config()
+    except SystemExit:
+        return None
+    except Exception:
+        return None
+
+
+def quiet_call(cfg, path, payload=None, method="POST"):
+    """与 cc.call_api 行为一致，但不写 signin.log，避免面板查询污染签到日志"""
+    import urllib.error
+    import urllib.request
+    method = method.upper()
+    url = cc.HOST + path
+    body = None
+    if method == "GET":
+        query = urlencode(payload or {})
+        if query:
+            url += ("&" if "?" in url else "?") + query
+    else:
+        body = json.dumps(payload or {}, separators=(",", ":")).encode("utf-8")
+    req = urllib.request.Request(url, data=body, headers=cc.build_headers(cfg), method=method)
+    try:
+        with urllib.request.urlopen(req, timeout=15) as resp:
+            raw = resp.read().decode("utf-8", "replace")
+    except urllib.error.HTTPError as e:
+        return {"code": -1, "msg": "HTTP %s" % e.code}
+    except Exception as e:
+        return {"code": -1, "msg": str(e)}
+    try:
+        return json.loads(raw)
+    except Exception:
+        return {"code": -1, "msg": "应答解析失败"}
+
+
+def quiet_goods(cfg):
+    """分页拉全部商品，返回 {id: goods}"""
+    goods = {}
+    for page in range(1, 7):
+        r = quiet_call(cfg, wg.LIST_API, {"page": page, "pageSize": 20})
+        if r.get("code") == cc.CODE_INVALID_TOKEN:
+            return None, "token"
+        if r.get("code") != 0:
+            return None, "network"
+        lst = (r.get("result") or {}).get("list") or []
+        if not lst:
+            break
+        for g in lst:
+            goods[g["id"]] = g
+    return goods, None
+
+
+def cached(key, ttl, loader):
+    """带 TTL 的单值缓存；loader 异常时返回旧值"""
+    hit = _cache.get(key)
+    if hit and time.time() - hit[0] < ttl:
+        return hit[1]
+    try:
+        val = loader()
+        _cache[key] = (time.time(), val)
+        return val
+    except Exception as e:
+        if hit:
+            return hit[1]
+        return {"error": str(e)}
+
+
+def read_tail(path, n=10):
+    if not os.path.exists(path):
+        return []
+    try:
+        with open(path, "r", encoding="utf-8", errors="replace") as f:
+            lines = f.readlines()
+        return [x.rstrip("\n") for x in lines[-n:]]
+    except Exception:
+        return []
+
+
+def last_log_time(path):
+    tail = read_tail(path, 1)
+    if not tail:
+        return None
+    line = tail[0]
+    if line.startswith("[") and "]" in line:
+        return line[1:line.index("]")]
+    return None
+
+
+def ps_json(script, timeout=20):
+    """执行 PowerShell 片段并解析其 JSON 输出"""
+    utf8_prefix = (
+        "[Console]::OutputEncoding=[System.Text.UTF8Encoding]::new($false);"
+        "$OutputEncoding=[System.Text.UTF8Encoding]::new($false);"
+    )
+    try:
+        r = subprocess.run(
+            ["powershell.exe", "-NoProfile", "-NonInteractive",
+             "-ExecutionPolicy", "Bypass", "-Command", utf8_prefix + script],
+            capture_output=True, timeout=timeout,
+            # 关键：pythonw 下启动控制台程序会闪终端窗口，必须显式禁止
+            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+        )
+        out = r.stdout.decode("utf-8", "replace").strip()
+        if not out:
+            return None
+        return json.loads(out)
+    except Exception:
+        return None
+
+
+def task_info(name):
+    ps = (
+        "$ErrorActionPreference='SilentlyContinue';"
+        "$t=Get-ScheduledTask -TaskName '%s';"
+        "if(-not $t){ '{}' | Out; exit }"
+        "$i=Get-ScheduledTaskInfo -TaskName '%s';"
+        "$n=''; if($i.NextRunTime){$n=$i.NextRunTime.ToString('yyyy-MM-dd HH:mm:ss')}"
+        "$l=''; if($i.LastRunTime){$l=$i.LastRunTime.ToString('yyyy-MM-dd HH:mm:ss')}"
+        "$tr=''; $tg=$t.Triggers | Select-Object -First 1;"
+        "if($tg -and $tg.StartBoundary){$tr=([datetime]$tg.StartBoundary).ToString('HH:mm')}"
+        "$o=[pscustomobject]@{state=$t.State.ToString();next=$n;last=$l;result=$i.LastTaskResult;trigger=$tr};"
+        "$o | ConvertTo-Json -Compress"
+    ) % (name, name)
+    data = ps_json(ps)
+    if not isinstance(data, dict):
+        return {"state": "未知", "next": "", "last": "", "result": None, "trigger": ""}
+    return data
+
+
+def get_tasks():
+    return cached("tasks", 30, lambda: {
+        "sign": task_info(TASK_SIGN),
+        "watch": task_info(TASK_WATCH),
+    })
+
+
+# ---------------- 数据采集 ----------------
+
+def load_goods_map():
+    cfg = cfg_or_none()
+    if not cfg:
+        return None, "no_config"
+    return quiet_goods(cfg)
+
+
+def goods_cached():
+    def loader():
+        goods, err = load_goods_map()
+        return {"items": [normalize_goods(g) for g in (goods or {}).values()], "err": err}
+    return cached("goods", CACHE_TTL, loader)
+
+
+def normalize_goods(g):
+    st = g.get("stockStatus")
+    q = g.get("currentQuanity")
+    # payMethod 2 = 云币(coin) 计价，否则为积分(kwBeans)
+    if g.get("payMethod") == 2:
+        cost, currency = g.get("coin") or 0, "coin"
+    else:
+        cost, currency = g.get("kwBeans") or 0, "beans"
+    return {
+        "id": g.get("id"),
+        "name": g.get("name") or "",
+        "pic": g.get("pic") or g.get("compressPic") or "",
+        "cost": cost,
+        "currency": currency,
+        "remain": q,
+        "total": g.get("quantity"),
+        "stockStatus": st,
+        "in_stock": wg.is_in_stock(g),
+        "statusText": STATUS_TEXT.get(st, "未知"),
+        "statusKind": STATUS_KIND.get(st, "off"),
+        "dayLimit": g.get("dayLimit"),
+    }
+
+
+def sign_cached():
+    def loader():
+        cfg = cfg_or_none()
+        if not cfg:
+            return {"error": "no_config"}
+        r = quiet_call(cfg, cc.API_CHECK)
+        if r.get("code") == cc.CODE_INVALID_TOKEN:
+            return {"error": "token"}
+        if r.get("code") != 0:
+            return {"error": r.get("msg") or "请求失败"}
+        res = r.get("result") or {}
+        last = res.get("lastCheckin") or {}
+        return {
+            "hasDid": bool(res.get("hasDid")),
+            "days": last.get("continueStep"),
+            "checkinDay": last.get("checkinDay"),
+            "isMend": last.get("isMend"),
+            "error": None,
+        }
+    return cached("sign", CACHE_TTL, loader)
+
+
+def account_cached():
+    def loader():
+        cfg = cfg_or_none()
+        if not cfg:
+            return {"error": "no_config"}
+        r = quiet_call(cfg, wg.INFO_API, {})
+        if r.get("code") == cc.CODE_INVALID_TOKEN:
+            return {"error": "token"}
+        wallet = (r.get("result") or {}).get("walletUserInfo") or {}
+        return {"balance": wallet.get("kwbeans"), "coin": wallet.get("coin"), "error": None}
+    return cached("account", 300, loader)
+
+
+def lottery_cached():
+    def loader():
+        cfg = cfg_or_none()
+        if not cfg:
+            return {"error": "no_config", "times": None, "pool": [], "prizes": [], "active": False}
+        return lottery_engine.load_overview(cfg, quiet_call)
+    return cached("lottery", 300, loader)
+
+
+def read_watch_cfg():
+    if not os.path.exists(WATCH_CFG_PATH):
+        fallback = wg.ensure_watch_cfg(WATCH_CFG_PATH, wg.WATCH_CFG_EXAMPLE)
+        if not os.path.exists(WATCH_CFG_PATH) and isinstance(fallback, dict):
+            return fallback
+    with open(WATCH_CFG_PATH, "r", encoding="utf-8") as f:
+        return json.load(f)
+
+
+def write_watch_cfg(cfg):
+    tmp = WATCH_CFG_PATH + ".tmp"
+    with open(tmp, "w", encoding="utf-8") as f:
+        json.dump(cfg, f, ensure_ascii=False, indent=2)
+    os.replace(tmp, WATCH_CFG_PATH)
+    _cache.pop("goods", None)
+
+
+def watch_state():
+    try:
+        with open(os.path.join(BASE_DIR, "watch_state.json"), "r", encoding="utf-8") as f:
+            return json.load(f)
+    except Exception:
+        return {}
+
+
+def build_targets(wcfg, items):
+    """用已缓存的商品快照组装监控列表，避免重复请求接口"""
+    gmap = {g["id"]: g for g in items}
+    state = watch_state()
+    out = []
+    for t in (wcfg.get("targets") or []):
+        gid = t.get("id")
+        g = gmap.get(gid)
+        st = state.get(gid) or {}
+        auto_buy = wg.target_auto_buy(wcfg, t, state)
+        bought = bool(st.get("bought"))
+        if not g:
+            out.append({
+                "id": gid, "name": t.get("name") or gid, "pic": "",
+                "cost": None, "remain": None, "total": None,
+                "in_stock": False, "statusText": "未找到", "statusKind": "off",
+                "notifiedAt": st.get("notified_at") or 0,
+                "auto_buy": auto_buy, "bought": bought,
+                "missing": True,
+            })
+            continue
+        item = dict(g)
+        item["name"] = g.get("name") or t.get("name") or gid
+        item["notifiedAt"] = st.get("notified_at") or 0
+        item["auto_buy"] = auto_buy
+        item["bought"] = bought
+        item["missing"] = False
+        out.append(item)
+    return out
+
+
+def build_overview():
+    wcfg = read_watch_cfg()
+    wstate = watch_state()
+    tasks = get_tasks()
+    goods_pack = goods_cached()
+    sign = sign_cached()
+    acct = account_cached()
+    lottery_pack = lottery_cached()
+    items = goods_pack.get("items") or []
+    targets = build_targets(wcfg, items)
+
+    in_stock = [g for g in items if g["in_stock"]]
+    watched_ids = {t["id"] for t in targets}
+
+    return {
+        "now": now_str(),
+        "error": goods_pack.get("err"),
+        "sign": dict(sign, **{
+            "lastRun": tasks["sign"].get("last"),
+            "nextRun": tasks["sign"].get("next"),
+            "trigger": tasks["sign"].get("trigger"),
+            "taskState": tasks["sign"].get("state"),
+            "taskResult": tasks["sign"].get("result"),
+            "log": read_tail(cc.LOG_PATH, 8),
+        }),
+        "account": acct,
+        "lottery": lottery_pack,
+        "watch": {
+            "auto_buy_on": len([t for t in targets if t.get("auto_buy")]),
+            "auto_buy_total": len(targets),
+            "open_url": wcfg.get("open_url", ""),
+            "poll_interval": wcfg.get("poll_interval", 180),
+            "next_check": int(wstate.get(wg.NEXT_CHECK_KEY) or 0),
+            "backoff_remain": wg.backoff_remaining(wstate),
+            "use_popup": bool(wcfg.get("use_popup", True)),
+            "notify_cooldown": wcfg.get("notify_cooldown", 600),
+            "lastRun": tasks["watch"].get("last"),
+            "nextRun": tasks["watch"].get("next"),
+            "taskState": tasks["watch"].get("state"),
+            "lastCheck": last_log_time(wg.LOG_PATH),
+            "log": read_tail(wg.LOG_PATH, 8),
+            "targets": targets,
+        },
+        "market": {
+            "total": len(items),
+            "inStockTotal": len(in_stock),
+            "watched": len(watched_ids),
+            "samples": [g for g in items if g["in_stock"]][:6],
+        },
+    }
+
+
+# ---------------- 动作 ----------------
+
+def _new_lottery_job():
+    return {
+        "running": False, "requested": 0, "completed": 0, "wins": 0,
+        "results": [], "remaining": None, "activity_name": "",
+        "error": None, "error_kind": None, "stopped": False,
+        "cancel_requested": False, "started_at": 0, "finished_at": 0,
+        "operation_id": None,
+    }
+
+
+_lottery_job = _new_lottery_job()
+_lottery_job_lock = threading.Lock()
+_lottery_grant = None
+_lottery_used_grants = {}
+LOTTERY_GRANT_TTL = 300
+
+
+def _lottery_job_snapshot_locked():
+    return dict(_lottery_job, results=[dict(item) for item in _lottery_job["results"]])
+
+
+def _ensure_lottery_grant_locked():
+    global _lottery_grant
+    now = time.time()
+    if not _lottery_grant or now >= _lottery_grant["expires"]:
+        _lottery_grant = {
+            "token": secrets.token_urlsafe(32),
+            "operation_id": secrets.token_hex(16),
+            "expires": now + LOTTERY_GRANT_TTL,
+        }
+    return _lottery_grant
+
+
+def lottery_job_snapshot(include_grant=False):
+    with _lottery_job_lock:
+        snapshot = _lottery_job_snapshot_locked()
+        if include_grant:
+            grant = _ensure_lottery_grant_locked()
+            snapshot.update({
+                "start_token": grant["token"],
+                "grant_operation_id": grant["operation_id"],
+                "grant_expires": grant["expires"],
+            })
+        return snapshot
+
+
+def _lottery_job_update(**fields):
+    with _lottery_job_lock:
+        if "results" in fields:
+            fields["results"] = [dict(item) for item in fields["results"]]
+        _lottery_job.update(fields)
+
+
+def do_lottery_start(value, operation_id=None, token=None):
+    global _lottery_job, _lottery_grant, _lottery_used_grants
+    try:
+        count = lottery_engine.validate_count(value)
+    except lottery_engine.LotteryError as exc:
+        return {"ok": False, "msg": str(exc)}
+    cfg = cfg_or_none()
+    if not cfg:
+        return {"ok": False, "msg": "config.json 缺失或凭证为空"}
+
+    with _lottery_job_lock:
+        if operation_id and token and _lottery_used_grants.get(token) == operation_id:
+            return {
+                "ok": True, "duplicate": True, "msg": "该启动请求已受理，未重复执行",
+                "job": _lottery_job_snapshot_locked(),
+            }
+        grant = _lottery_grant
+        if (
+            not grant or not operation_id or not token
+            or token != grant["token"] or operation_id != grant["operation_id"]
+            or time.time() >= grant["expires"]
+        ):
+            return {
+                "ok": False, "code": "stale_grant", "msg": "操作凭证已失效，请刷新任务状态后重试",
+                "job": _lottery_job_snapshot_locked(),
+            }
+        if _lottery_job["running"]:
+            return {"ok": False, "code": "running", "msg": "已有批量抽奖任务正在执行", "job": _lottery_job_snapshot_locked()}
+
+        _lottery_used_grants[token] = operation_id
+        if len(_lottery_used_grants) > 64:
+            _lottery_used_grants.pop(next(iter(_lottery_used_grants)))
+        _lottery_grant = None
+        _lottery_job = _new_lottery_job()
+        _lottery_job.update({
+            "running": True, "requested": count, "started_at": time.time(),
+            "operation_id": operation_id,
+        })
+
+    def should_stop():
+        return lottery_job_snapshot()["cancel_requested"]
+
+    def worker():
+        try:
+            result = lottery_engine.run_batch(
+                cfg, quiet_call, count,
+                progress=lambda state: _lottery_job_update(**state),
+                should_stop=should_stop,
+            )
+            _lottery_job_update(**dict(result, finished_at=time.time()))
+        except lottery_engine.LotteryError as exc:
+            _lottery_job_update(
+                running=False, error=str(exc), error_kind=exc.kind,
+                finished_at=time.time(),
+            )
+        except Exception as exc:
+            _lottery_job_update(
+                running=False, error="批量任务异常：%s" % exc,
+                error_kind="error", finished_at=time.time(),
+            )
+        finally:
+            _cache.pop("lottery", None)
+            _cache.pop("account", None)
+
+    threading.Thread(target=worker, daemon=True).start()
+    return {"ok": True, "msg": "已启动 %d 次批量抽取，可随时停止后续次数" % count, "job": lottery_job_snapshot()}
+
+
+def do_lottery_stop():
+    with _lottery_job_lock:
+        if not _lottery_job["running"]:
+            return {"ok": False, "msg": "当前没有正在执行的批量抽奖任务"}
+        _lottery_job["cancel_requested"] = True
+    return {"ok": True, "msg": "已请求停止，将在当前次结束后停止后续抽取", "job": lottery_job_snapshot()}
+
+
+def do_signin():
+    cfg = cfg_or_none()
+    if not cfg:
+        return {"ok": False, "msg": "config.json 缺失或凭证为空"}
+    code = cc.run_once(cfg, check_only=False)
+    _cache.pop("sign", None)
+    _cache.pop("account", None)
+    _cache.pop("lottery", None)
+    if code == 0:
+        return {"ok": True, "msg": "签到完成（若今日已签会直接跳过）"}
+    if code == 2:
+        return {"ok": False, "msg": "登录凭证已失效，请更新 config.json"}
+    return {"ok": False, "msg": "签到失败，详见 signin.log"}
+
+
+def _clear_bought(gid=None):
+    """清除「已兑换成功」标记，返回清除的条数。
+
+    bought 一旦为真，check_once 就再也不会给该商品下单；
+    所以开关从关转为开时必须一并清掉，否则开关打开也不会真正下单。
+    """
+    st = wg.load_state()
+    cleared = 0
+    for key, rec in st.items():
+        if not isinstance(rec, dict) or not rec.get("bought"):
+            continue
+        if gid is not None and key != gid:
+            continue
+        rec["bought"] = False
+        rec["last_buy_at"] = 0
+        rec["cooldown_logged"] = False
+        cleared += 1
+    if cleared:
+        wg.save_state(st)
+    return cleared
+
+
+def do_toggle_target_autobuy(gid, value):
+    """按商品切换自动购买开关"""
+    if not gid:
+        return {"ok": False, "msg": "缺少商品 id"}
+    value = bool(value)
+    wcfg = read_watch_cfg()
+    if not wg.set_target_auto_buy(wcfg, gid, value, wg.load_state()):
+        return {"ok": False, "msg": "监控列表中不存在该商品"}
+    write_watch_cfg(wcfg)
+    name = next((str(t.get("name") or gid) for t in (wcfg.get("targets") or []) if t.get("id") == gid), gid)
+    extra = ""
+    if value:
+        wg.clear_buy_disabled()
+        if _clear_bought(gid):
+            extra = "（已清除该商品的历史兑换标记）"
+    return {"ok": True, "id": gid, "auto_buy": value,
+            "msg": "「%s」自动购买已%s%s" % (name, "开启" if value else "关闭", extra)}
+
+
+def do_set_all_autobuy(value):
+    """批量开启 / 关闭所有监控商品的自动购买"""
+    value = bool(value)
+    wcfg = read_watch_cfg()
+    count = wg.set_all_auto_buy(wcfg, value, wg.load_state())
+    if not count:
+        return {"ok": False, "msg": "监控列表为空，先添加要监控的商品"}
+    write_watch_cfg(wcfg)
+    extra = ""
+    if value:
+        wg.clear_buy_disabled()
+        cleared = _clear_bought()
+        if cleared:
+            extra = "（已清除 %d 个商品的历史兑换标记）" % cleared
+    return {"ok": True, "auto_buy": value, "count": count,
+            "msg": "已%s全部 %d 个商品的自动购买%s" % ("开启" if value else "关闭", count, extra)}
+
+
+def do_add_target(gid):
+    goods, _ = load_goods_map()
+    if not goods or gid not in goods:
+        return {"ok": False, "msg": "商品不存在或列表已刷新，请重试"}
+    wcfg = read_watch_cfg()
+    ids = {t.get("id") for t in wcfg.get("targets") or []}
+    if gid in ids:
+        return {"ok": False, "msg": "该商品已在监控列表中"}
+    # 新加入的商品默认关闭自动购买：花积分且不可撤销，必须逐个显式开启
+    wcfg.setdefault("targets", []).append(
+        {"id": gid, "name": goods[gid].get("name") or gid, "auto_buy": False})
+    write_watch_cfg(wcfg)
+    return {"ok": True, "msg": "已加入监控：%s" % goods[gid].get("name")}
+
+
+def do_remove_target(gid):
+    wcfg = read_watch_cfg()
+    before = len(wcfg.get("targets") or [])
+    wcfg["targets"] = [t for t in (wcfg.get("targets") or []) if t.get("id") != gid]
+    if len(wcfg["targets"]) == before:
+        return {"ok": False, "msg": "监控列表中不存在该商品"}
+    write_watch_cfg(wcfg)
+    return {"ok": True, "msg": "已移出监控"}
+
+
+def do_test_notify():
+    wcfg = read_watch_cfg()
+    wg.notify("创想云监控 · 测试", "如果你看到这条，通知通道正常", wcfg.get("open_url", ""))
+    return {"ok": True, "msg": "已发送测试通知"}
+
+
+_srv_ref = {"srv": None}
+
+
+TIME_RE = re.compile(r"^([01]\d|2[0-3]):([0-5]\d)$")
+
+
+def cost_label(cost, currency):
+    if cost is None:
+        return "—"
+    if not cost:
+        return "免费"
+    return "%s %s" % (format(cost, ","), "云币" if currency == "coin" else "积分")
+
+
+def do_buy(gid):
+    """面板手动兑换：前置校验库存、余额、地址后调用下单接口（不可撤销）"""
+    cfg = cfg_or_none()
+    if not cfg:
+        return {"ok": False, "msg": "config.json 缺失或凭证为空"}
+    goods, err = quiet_goods(cfg)
+    if err == "token":
+        return {"ok": False, "msg": "登录凭证已失效，请更新 config.json"}
+    if not goods or gid not in goods:
+        return {"ok": False, "msg": "商品不存在或已下架"}
+    g = goods[gid]
+    if not wg.is_in_stock(g):
+        return {"ok": False, "msg": "该商品当前无货，未下单"}
+
+    if g.get("payMethod") == 2:
+        cost, cur_key, cur_name = g.get("coin") or 0, "coin", "云币"
+    else:
+        cost, cur_key, cur_name = g.get("kwBeans") or 0, "kwbeans", "积分"
+    wallet = (quiet_call(cfg, wg.INFO_API, {}).get("result") or {}).get("walletUserInfo") or {}
+    bal = wallet.get(cur_key)
+    if bal is not None and bal < cost:
+        return {"ok": False,
+                "msg": "%s不足：需 %s，当前余额 %s，未下单" % (cur_name, cost_label(cost, cur_key), bal)}
+
+    wcfg = read_watch_cfg()
+    addr = wg.resolve_buy_address(cfg, wcfg)
+    if not addr or not addr.get("id"):
+        return {"ok": False, "msg": "账号无收货地址，未下单"}
+
+    # address 必须传完整地址对象（与官网前端一致），只传 id 会返回 Invalid Parameter
+    r = quiet_call(cfg, wg.BUY_API, {"id": gid, "address": addr, "remark": "", "buyNum": 1})
+    wg.log("[UI兑换] %s | %s %s | 返回 %s" % (
+        g.get("name"), cost_label(cost, cur_key), cur_name,
+        json.dumps(r, ensure_ascii=False)[:200]))
+    if r.get("code") == 0:
+        wg.notify("创想云兑换成功", "%s 已下单，扣除 %s" % (g.get("name"), cost_label(cost, cur_key)), "")
+        return {"ok": True, "msg": "兑换成功：%s（已扣 %s）" % (g.get("name"), cost_label(cost, cur_key))}
+    return {"ok": False, "msg": "下单未成功（code=%s, msg=%s）" % (r.get("code"), r.get("msg"))}
+
+
+def do_set_schedule(hhmm):
+    """修改签到任务的每日触发时间（写回 Windows 计划任务触发器）"""
+    hhmm = str(hhmm or "").strip()
+    if not TIME_RE.match(hhmm):
+        return {"ok": False, "msg": "时间格式应为 HH:MM（24 小时制，如 08:30）"}
+    ps = (
+        "$ErrorActionPreference='Stop';"
+        "try{"
+        "  $trg=New-ScheduledTaskTrigger -Daily -At '%s';"
+        "  Set-ScheduledTask -TaskName '%s' -Trigger $trg | Out-Null;"
+        "  $i=Get-ScheduledTaskInfo -TaskName '%s';"
+        "  $n=''; if($i.NextRunTime){$n=$i.NextRunTime.ToString('yyyy-MM-dd HH:mm:ss')}"
+        "  [pscustomobject]@{ok=$true;next=$n} | ConvertTo-Json -Compress"
+        "}catch{"
+        "  [pscustomobject]@{ok=$false;msg=$_.Exception.Message} | ConvertTo-Json -Compress"
+        "}"
+    ) % (hhmm, TASK_SIGN, TASK_SIGN)
+    data = ps_json(ps, timeout=45)
+    _cache.pop("tasks", None)
+    if not isinstance(data, dict):
+        return {"ok": False, "msg": "修改失败：无法调用任务计划程序"}
+    if data.get("ok"):
+        return {"ok": True,
+                "msg": "签到时间已改为每天 %s（下次运行 %s）" % (hhmm, data.get("next") or "—")}
+    return {"ok": False, "msg": "修改失败：%s" % str(data.get("msg"))[:160]}
+
+
+def get_auth_status(force_check=False):
+    """返回当前登录态与引导登录会话状态（绝不返回 token）。"""
+    cfg = cfg_or_none()
+    session = auth_manager.login_manager.snapshot()
+    if not cfg:
+        return {
+            "authenticated": False,
+            "reason": "no_config",
+            "uid_masked": "",
+            "network_error": False,
+            "session": session,
+        }
+    uid_masked = auth_manager.mask_uid(cfg.get("model_user_id", ""))
+    if force_check:
+        _cache.pop("sign", None)
+    sign = sign_cached()
+    if sign.get("error") == "token":
+        return {
+            "authenticated": False,
+            "reason": "expired",
+            "uid_masked": uid_masked,
+            "network_error": False,
+            "session": session,
+        }
+    return {
+        "authenticated": True,
+        "reason": None,
+        "uid_masked": uid_masked,
+        "network_error": bool(sign.get("error")),
+        "session": session,
+    }
+
+
+def do_auth_start_browser():
+    """启动本地浏览器窗口引导用户登录 crealitycloud.cn。"""
+    example_path = os.path.join(BASE_DIR, "config.example.json")
+
+    def verify_fn(token, uid):
+        return auth_manager.verify_credentials(token, uid, quiet_call)
+
+    def on_success(token, uid):
+        auth_manager.save_credentials(token, uid, cc.CONFIG_PATH, example_path)
+        _cache.clear()
+
+    return auth_manager.login_manager.start(verify_fn, on_success)
+
+
+def do_auth_cancel_browser():
+    """取消进行中的浏览器登录会话。"""
+    session = auth_manager.login_manager.cancel()
+    return {"ok": True, "msg": "已取消浏览器登录", "session": session}
+
+
+def do_auth_manual_login(raw_cookie="", model_token="", model_user_id=""):
+    """校验并保存手动粘贴的登录凭证。"""
+    token, uid, err = auth_manager.parse_credentials(raw_cookie, model_token, model_user_id)
+    if err:
+        return {"ok": False, "msg": err}
+    res = auth_manager.verify_credentials(token, uid, quiet_call)
+    if not res.get("ok"):
+        return {"ok": False, "msg": res.get("msg") or "凭证验证失败", "kind": res.get("kind")}
+    auth_manager.login_manager.cancel()
+    example_path = os.path.join(BASE_DIR, "config.example.json")
+    auth_manager.save_credentials(token, uid, cc.CONFIG_PATH, example_path)
+    _cache.clear()
+    return {
+        "ok": True,
+        "msg": "登录验证成功，正在进入控制台…",
+        "uid_masked": auth_manager.mask_uid(uid),
+    }
+
+
+def do_auth_logout():
+    """退出当前账户并彻底清理本地凭证、监控配置、状态与运行日志。"""
+    global _lottery_grant
+    auth_manager.login_manager.reset()
+    with _lottery_job_lock:
+        if _lottery_job.get("running"):
+            _lottery_job["cancel_requested"] = True
+        else:
+            _lottery_job.clear()
+            _lottery_job.update(_new_lottery_job())
+        _lottery_grant = None
+        _lottery_used_grants.clear()
+    cleaned = auth_manager.purge_local_data(
+        config_path=cc.CONFIG_PATH,
+        watch_cfg_path=WATCH_CFG_PATH,
+        state_path=wg.STATE_PATH,
+        log_paths=[cc.LOG_PATH, wg.LOG_PATH],
+        clean_temp_profiles=True,
+    )
+    _cache.clear()
+    return {
+        "ok": True,
+        "msg": "已退出登录并清理本地账户数据",
+        "removed": cleaned.get("removed") or [],
+    }
+
+
+def do_shutdown():
+    """停掉面板进程（pythonw 启动后没有控制台可关，只能从页面停）"""
+    auth_manager.login_manager.cancel()
+
+    def worker():
+        time.sleep(0.5)
+        srv = _srv_ref.get("srv")
+        if srv:
+            srv.shutdown()
+    threading.Thread(target=worker, daemon=True).start()
+    return {"ok": True, "msg": "面板已停止"}
+
+
+# ---------------- HTTP ----------------
+def same_origin_request_error(headers, port, label="该操作"):
+    """只允许本面板同源 JSON 请求，阻止跨站表单与 DNS rebinding。"""
+    allowed_hosts = {"127.0.0.1:%s" % port, "localhost:%s" % port}
+    host = (headers.get("Host") or "").strip().lower()
+    if host not in allowed_hosts:
+        return "已拒绝非本机面板地址的%s请求" % label
+    origin = (headers.get("Origin") or "").strip().lower().rstrip("/")
+    allowed_origins = {"http://" + item for item in allowed_hosts}
+    if origin and origin not in allowed_origins:
+        return "已拒绝跨来源的%s请求" % label
+    fetch_site = (headers.get("Sec-Fetch-Site") or "").strip().lower()
+    if fetch_site and fetch_site != "same-origin":
+        return "已拒绝跨站点的%s请求" % label
+    content_type = (headers.get("Content-Type") or "").split(";", 1)[0].strip().lower()
+    if content_type != "application/json":
+        return "%s只接受 application/json 请求" % label
+    return None
+
+
+def lottery_request_error(headers, port):
+    """只允许本面板同源 JSON 请求启动抽奖，阻止跨站表单与 DNS rebinding。"""
+    err = same_origin_request_error(headers, port, "抽奖")
+    if err and err.startswith("抽奖只接受"):
+        return "抽奖启动只接受 application/json 请求"
+    return err
+
+
+class Handler(BaseHTTPRequestHandler):
+    server_version = "CrealityUI/1.0"
+
+    def log_message(self, *args):
+        pass
+
+    def _send(self, code, body, ctype="application/json; charset=utf-8"):
+        data = body if isinstance(body, bytes) else body.encode("utf-8")
+        self.send_response(code)
+        self.send_header("Content-Type", ctype)
+        self.send_header("Content-Length", str(len(data)))
+        self.send_header("Cache-Control", "no-store")
+        self.end_headers()
+        self.wfile.write(data)
+
+    def _json(self, obj, code=200):
+        self._send(code, json.dumps(obj, ensure_ascii=False))
+
+    def do_GET(self):
+        path = urlparse(self.path).path
+        if path in ("/", "/index.html"):
+            fp = os.path.join(UI_DIR, "index.html")
+            if not os.path.exists(fp):
+                return self._send(500, "缺少 ui/index.html", "text/plain; charset=utf-8")
+            with open(fp, "rb") as f:
+                return self._send(200, f.read(), "text/html; charset=utf-8")
+        if path == "/favicon.ico":
+            fp = os.path.join(UI_DIR, "favicon.ico")
+            if os.path.exists(fp):
+                with open(fp, "rb") as f:
+                    return self._send(200, f.read(), "image/x-icon")
+            return self._send(204, b"", "image/x-icon")
+        if path == "/api/auth/status":
+            qs = parse_qs(urlparse(self.path).query)
+            force = ((qs.get("force") or [""])[0]).strip().lower() in ("1", "true", "yes")
+            with _lock:
+                return self._json(get_auth_status(force_check=force))
+        if path == "/api/overview":
+            with _lock:
+                return self._json(build_overview())
+        if path == "/api/lottery/job":
+            return self._json(lottery_job_snapshot(include_grant=True))
+        if path == "/api/goods":
+            q = (parse_qs(urlparse(self.path).query).get("q") or [""])[0].strip()
+            with _lock:
+                pack = goods_cached()
+            items = pack.get("items") or []
+            if q:
+                items = [g for g in items if q.lower() in g["name"].lower()]
+            return self._json({"items": items[:80], "err": pack.get("err")})
+        return self._send(404, "Not Found", "text/plain; charset=utf-8")
+
+    def do_POST(self):
+        path = urlparse(self.path).path
+        if path != "/api/action":
+            return self._send(404, "Not Found", "text/plain; charset=utf-8")
+        try:
+            n = int(self.headers.get("Content-Length") or 0)
+            payload = json.loads(self.rfile.read(n).decode("utf-8") or "{}")
+        except Exception:
+            payload = {}
+        action = payload.get("action")
+        if action == "lottery_start":
+            request_error = lottery_request_error(self.headers, self.server.server_port)
+        elif action in ("auth_start_browser", "auth_cancel_browser", "auth_manual_login", "auth_logout"):
+            request_error = same_origin_request_error(self.headers, self.server.server_port, "账户认证")
+        else:
+            request_error = same_origin_request_error(self.headers, self.server.server_port)
+        if request_error:
+            return self._json({"ok": False, "msg": request_error}, 403)
+        try:
+            if action == "auth_start_browser":
+                return self._json(do_auth_start_browser())
+            if action == "auth_cancel_browser":
+                return self._json(do_auth_cancel_browser())
+            if action == "auth_manual_login":
+                return self._json(do_auth_manual_login(
+                    payload.get("raw_cookie", ""),
+                    payload.get("model_token", ""),
+                    payload.get("model_user_id", ""),
+                ))
+            if action == "auth_logout":
+                return self._json(do_auth_logout())
+            if action == "signin":
+                return self._json(do_signin())
+            if action == "lottery_start":
+                return self._json(do_lottery_start(
+                    payload.get("count"), payload.get("operation_id"),
+                    self.headers.get("X-Creality-Lottery-Token"),
+                ))
+            if action == "lottery_stop":
+                return self._json(do_lottery_stop())
+            if action == "toggle_target_autobuy":
+                return self._json(do_toggle_target_autobuy(payload.get("id"), payload.get("value")))
+            if action == "toggle_all_autobuy":
+                return self._json(do_set_all_autobuy(payload.get("value")))
+            if action == "toggle_auto_buy":   # 兼容旧页面脚本：等同全部开启/全部关闭
+                return self._json(do_set_all_autobuy(payload.get("value")))
+            if action == "add_target":
+                return self._json(do_add_target(payload.get("id")))
+            if action == "remove_target":
+                return self._json(do_remove_target(payload.get("id")))
+            if action == "test_notify":
+                return self._json(do_test_notify())
+            if action == "shutdown":
+                return self._json(do_shutdown())
+            if action == "set_schedule":
+                return self._json(do_set_schedule(payload.get("time")))
+            if action == "buy_goods":
+                return self._json(do_buy(payload.get("id")))
+            if action == "refresh":
+                _cache.clear()
+                return self._json({"ok": True, "msg": "已刷新"})
+            return self._json({"ok": False, "msg": "未知操作：%s" % action}, 400)
+        except Exception as e:
+            return self._json({"ok": False, "msg": "执行异常：%s" % e}, 500)
+
+
+def prewarm():
+    """后台预热，避免首屏等待网络请求；间隔配合缓存 TTL 控制上游请求频率"""
+    while True:
+        try:
+            if cfg_or_none() is not None:
+                with _lock:
+                    build_overview()
+        except Exception:
+            pass
+        time.sleep(120)
+
+
+class Server(ThreadingHTTPServer):
+    # Windows 下默认的 SO_REUSEADDR 允许重复绑定同一端口，
+    # 关闭它才能让"重复启动"被正确检测到（抛 WinError 10048）
+    allow_reuse_address = False
+
+
+def main():
+    if not os.path.isdir(UI_DIR):
+        say("缺少 ui/index.html")
+        sys.exit(1)
+    url = "http://127.0.0.1:%d" % PORT
+    try:
+        srv = Server(("127.0.0.1", PORT), Handler)
+    except OSError:
+        # 端口被占用：已有面板在运行，直接打开浏览器即可
+        say("面板已在运行中：%s" % url)
+        if "--no-open" not in sys.argv:
+            webbrowser.open(url)
+        return
+    _srv_ref["srv"] = srv
+    threading.Thread(target=prewarm, daemon=True).start()
+    say("面板已启动：%s" % url)
+    if "--no-open" not in sys.argv:
+        threading.Timer(0.8, lambda: webbrowser.open(url)).start()
+    try:
+        srv.serve_forever()
+    except KeyboardInterrupt:
+        say("已停止")
+    finally:
+        srv.server_close()
+
+
+if __name__ == "__main__":
+    main()

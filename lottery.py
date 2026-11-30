@@ -1,0 +1,276 @@
+#!/usr/bin/env python3
+# -*- coding: utf-8 -*-
+"""签到抽奖的只读数据整理与一键批量抽取。
+
+真实抽奖接口只能由 ui_server 在用户显式确认后调用。本模块不自动重试
+结果不确定的抽奖请求，避免网络超时时重复消耗次数。
+"""
+
+import time
+
+ACTIVITY_API = "/api/rest/lottery/tLottery/getBoostLottery"
+CHECK_API = "/api/rest/lottery/tLottery/checkLottery"
+DRAW_API = "/api/rest/lottery/tLottery/lottery"
+TIMES_API = "/api/rest/lottery/tLottery/getMyLotteryTimes"
+PRIZES_API = "/api/rest/lottery/tLottery/myPrize"
+
+CHECKIN_LOTTERY_TYPE = 6
+MAX_BATCH_COUNT = 100
+DRAW_INTERVAL_SECONDS = 0.8
+
+STATUS_WIN = 1
+STATUS_NO_WIN = 2
+STATUS_ENDED = 3
+STATUS_NO_TIMES = 4
+ACTIVITY_DOING = 2
+TOKEN_ERROR_CODES = {4, 5}
+
+
+class LotteryError(Exception):
+    def __init__(self, message, kind="error"):
+        super().__init__(message)
+        self.kind = kind
+
+
+def validate_count(value):
+    if isinstance(value, bool):
+        raise LotteryError("抽奖次数应为整数", "invalid_count")
+    try:
+        count = int(value)
+    except (TypeError, ValueError, OverflowError):
+        raise LotteryError("抽奖次数应为整数", "invalid_count")
+    if isinstance(value, float) and not value.is_integer():
+        raise LotteryError("抽奖次数应为整数", "invalid_count")
+    if count < 1:
+        raise LotteryError("本次至少抽取 1 次", "invalid_count")
+    if count > MAX_BATCH_COUNT:
+        raise LotteryError("单次批量最多抽取 %d 次" % MAX_BATCH_COUNT, "invalid_count")
+    return count
+
+
+def _raise_for_error(response):
+    code = response.get("code")
+    if code == 0:
+        return
+    message = str(response.get("msg") or "接口请求失败")
+    if code in TOKEN_ERROR_CODES:
+        kind = "token"
+    elif code in (-1, -2):
+        kind = "network"
+    elif code == 2100579:
+        kind = "no_times"
+    else:
+        kind = "api"
+    raise LotteryError(message, kind)
+
+
+def _activity(cfg, call):
+    response = call(cfg, ACTIVITY_API, {"lotteryType": CHECKIN_LOTTERY_TYPE, "site": ""}, method="GET")
+    _raise_for_error(response)
+    result = response.get("result")
+    if not isinstance(result, dict) or result.get("id") is None:
+        raise LotteryError("未获取到当前签到抽奖活动", "data")
+    return result
+
+
+def _remaining(cfg, call, activity_id):
+    response = call(cfg, TIMES_API, {"lotteryId": activity_id}, method="GET")
+    _raise_for_error(response)
+    result = response.get("result")
+    value = result.get("myLotteryTimes") if isinstance(result, dict) else None
+    if value is None:
+        raise LotteryError("未获取到剩余抽奖次数", "data")
+    try:
+        return max(0, int(value))
+    except (TypeError, ValueError, OverflowError):
+        raise LotteryError("剩余抽奖次数格式异常", "data")
+
+
+def normalize_pool_award(award):
+    is_thank = award.get("awardsType") == 1
+    name = award.get("awardName") or award.get("awardLevel") or ("谢谢参与" if is_thank else "神秘奖品")
+    return {
+        "id": award.get("id"),
+        "name": name,
+        "level": award.get("awardLevel") or "",
+        "picture": award.get("awardPicture") or award.get("awardIntroductionPicture") or "",
+        "prize_type": award.get("prizeType"),
+        "points": award.get("coolVidoNum") or 0,
+        "is_thank": is_thank,
+    }
+
+
+def normalize_prize(prize):
+    return {
+        "award_id": prize.get("awardId"),
+        "name": prize.get("awardName") or prize.get("awardValue") or "奖品",
+        "value": prize.get("awardValue") or "",
+        "picture": prize.get("prizePicture") or "",
+        "prize_type": prize.get("prizeType"),
+        "win_id": prize.get("winAwardNum") or "",
+        "code_use_status": prize.get("codeUseStatus"),
+        "create_time": prize.get("createTime"),
+    }
+
+
+def _overview_activity(activity):
+    activity_id = activity.get("id")
+    return {
+        "id": activity_id,
+        "name": activity.get("lotteryName") or "签到福利抽奖",
+        "active": activity.get("endState") == ACTIVITY_DOING,
+        "end_state": activity.get("endState"),
+        "pool": [normalize_pool_award(award) for award in (activity.get("lotteryAwards") or [])],
+        "official_url": "https://share.crealitycloud.cn/my-prize?activeId=%s&activeColor=%s&channel=2" % (
+            activity_id, activity.get("activeColor") or 1,
+        ),
+    }
+
+
+def load_overview(cfg, call):
+    """读取活动、剩余次数、奖池与奖品记录；不调用任何抽奖动作接口。"""
+    try:
+        activity = _activity(cfg, call)
+    except LotteryError as exc:
+        return {
+            "error": exc.kind, "msg": str(exc), "times": None,
+            "pool": [], "prizes": [], "active": False,
+        }
+
+    result = _overview_activity(activity)
+    result.update({"error": None, "msg": "", "times": None, "prizes": []})
+    try:
+        result["times"] = _remaining(cfg, call, activity.get("id"))
+    except LotteryError as exc:
+        result["times_error"] = str(exc)
+
+    try:
+        response = call(cfg, PRIZES_API, {"id": activity.get("id")}, method="GET")
+        _raise_for_error(response)
+        history = response.get("result") or []
+        if isinstance(history, list):
+            ordered = sorted(
+                (item for item in history if isinstance(item, dict)),
+                key=lambda item: int(item.get("createTime") or 0),
+                reverse=True,
+            )
+            result["prizes"] = [normalize_prize(item) for item in ordered]
+    except LotteryError as exc:
+        result["prizes_error"] = str(exc)
+    except (TypeError, ValueError, OverflowError):
+        result["prizes_error"] = "奖品记录时间格式异常"
+    return result
+
+
+def _emit(progress, state):
+    if not progress:
+        return
+    try:
+        progress(state)
+    except Exception:
+        # 展示进度绝不能影响已经开始的抽取流程。
+        pass
+
+
+def run_batch(cfg, call, count, progress=None, should_stop=None, sleep=time.sleep):
+    """在用户确认后连续抽取；任何异常都停止，绝不自动重试抽奖请求。"""
+    count = validate_count(count)
+    activity = _activity(cfg, call)
+    if activity.get("endState") != ACTIVITY_DOING:
+        raise LotteryError("当前签到抽奖活动已结束", "ended")
+
+    activity_id = activity.get("id")
+    activity_name = activity.get("lotteryName") or "签到福利抽奖"
+    remaining = _remaining(cfg, call, activity_id)
+    if remaining <= 0:
+        raise LotteryError("当前没有可用抽奖次数", "no_times")
+    if count > remaining:
+        raise LotteryError("当前仅剩 %d 次，不能启动 %d 次批量抽取" % (remaining, count), "no_times")
+
+    check_response = call(cfg, CHECK_API, {"id": activity_id}, method="GET")
+    _raise_for_error(check_response)
+
+    results = []
+    wins = 0
+    stopped = False
+    failure = None
+    _emit(progress, {
+        "running": True, "requested": count, "completed": 0, "wins": 0,
+        "results": [], "activity_name": activity_name, "error": None,
+    })
+
+    for index in range(1, count + 1):
+        if should_stop and should_stop():
+            stopped = True
+            break
+
+        response = call(cfg, DRAW_API, {"id": activity_id}, method="GET")
+        try:
+            _raise_for_error(response)
+            raw = response.get("result")
+            if not isinstance(raw, dict):
+                raise LotteryError("抽奖返回数据为空", "data")
+            status = int(raw.get("lotteryStatus"))
+        except LotteryError as exc:
+            if exc.kind == "network":
+                failure = LotteryError(
+                    "第 %d 次请求失败，结果可能已产生；已停止且未自动重试，请核对剩余次数与奖品记录" % index,
+                    "network",
+                )
+            else:
+                failure = exc
+            break
+        except (TypeError, ValueError, OverflowError):
+            failure = LotteryError("第 %d 次抽奖返回状态异常，已停止" % index, "data")
+            break
+
+        if status == STATUS_ENDED:
+            failure = LotteryError("活动已结束，批量抽取已停止", "ended")
+            break
+        if status == STATUS_NO_TIMES:
+            failure = LotteryError("抽奖次数已用完，批量抽取已停止", "no_times")
+            break
+
+        if status == STATUS_WIN:
+            award = raw.get("winLottery") or {}
+            normalized = normalize_pool_award(award)
+            wins += 1
+            entry = {
+                "index": index, "status": "win", "name": normalized["name"],
+                "picture": normalized["picture"], "prize_type": normalized["prize_type"],
+                "points": normalized["points"],
+            }
+        elif status == STATUS_NO_WIN:
+            entry = {"index": index, "status": "no_win", "name": "未中奖", "picture": "", "prize_type": None, "points": 0}
+        else:
+            failure = LotteryError("第 %d 次返回未知状态，已停止" % index, "data")
+            break
+
+        results.append(entry)
+        _emit(progress, {
+            "running": True, "requested": count, "completed": len(results),
+            "wins": wins, "results": list(results), "activity_name": activity_name,
+            "error": None,
+        })
+        if index < count:
+            sleep(DRAW_INTERVAL_SECONDS)
+
+    final_remaining = None
+    try:
+        final_remaining = _remaining(cfg, call, activity_id)
+    except LotteryError:
+        pass
+
+    return {
+        "ok": failure is None,
+        "running": False,
+        "requested": count,
+        "completed": len(results),
+        "wins": wins,
+        "results": results,
+        "remaining": final_remaining,
+        "activity_name": activity_name,
+        "stopped": stopped,
+        "error": str(failure) if failure else None,
+        "error_kind": failure.kind if failure else None,
+    }
