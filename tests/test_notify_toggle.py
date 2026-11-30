@@ -77,6 +77,8 @@ ui.goods_cached = lambda: {"items": [], "err": None}
 ui.sign_cached = lambda: {"hasDid": True, "days": 1, "error": None}
 ui.account_cached = lambda: {"balance": 100, "coin": 10, "error": None}
 ui.lottery_cached = lambda: {"error": None, "times": 0, "pool": [], "prizes": [], "active": False}
+ui.boost_lottery_cached = lambda: {"error": None, "times": 0, "pool": [], "prizes": [], "active": False}
+ui.boost_coupons_cached = lambda: {"available": 0, "next_expire": None, "error": None, "msg": ""}
 ui.get_tasks = lambda: {
     "sign": {"exists": False, "state": "未创建", "last": "", "next": "", "trigger": "", "result": None},
     "watch": {"exists": False, "state": "未创建", "last": "", "next": ""},

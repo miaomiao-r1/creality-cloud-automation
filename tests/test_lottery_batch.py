@@ -186,7 +186,7 @@ check("提前中断不等待完整动画时长", abs(sum(interrupt_sleeps) - 0.5
 # 后台任务管理器：真实线程生命周期，但抽取函数仍为模拟
 finished = threading.Event()
 job_calls = []
-def fake_job_batch(cfg, call, count, progress=None, should_stop=None, sleep=time.sleep, speed_mode=lg.DEFAULT_SPEED_MODE):
+def fake_job_batch(cfg, call, count, progress=None, should_stop=None, sleep=time.sleep, speed_mode=lg.DEFAULT_SPEED_MODE, **_kw):
     outcome = {
         "ok": True, "running": False, "requested": count, "completed": 1, "wins": 1,
         "results": [{"index": 1, "status": "win", "name": "模拟奖品", "picture": "", "prize_type": 3, "points": 100}],
