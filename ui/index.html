@@ -645,6 +645,22 @@
   }
   .autobuy-hint{margin-top:6px; font-size:11.5px; color:var(--dim)}
 
+  .notify-strip{
+    padding:10px 12px;
+    border-radius:var(--r-sm);
+    background:rgba(7, 11, 20, 0.58);
+    border:1px solid rgba(148, 210, 255, 0.1);
+    display:flex;
+    align-items:center;
+    justify-content:space-between;
+    gap:12px;
+    flex-wrap:wrap;
+    margin-bottom:12px;
+  }
+  .notify-strip .label-col{display:flex; flex-direction:column; gap:2px}
+  .notify-strip .label-col .title{font-size:12.5px; color:var(--text); font-weight:500}
+  .notify-strip .label-col .hint{font-size:11.5px; color:var(--dim)}
+
   .action-bar{display:flex; align-items:center; gap:8px; flex-wrap:wrap; margin-bottom:14px}
 
   /* Terminal Log Box */
@@ -1675,6 +1691,16 @@
         <div class="autobuy-hint">按商品单独控制，可在下方「监控中的商品」逐项开启或关闭</div>
       </div>
 
+      <div class="notify-strip">
+        <div class="label-col">
+          <span class="title">系统通知</span>
+          <span class="hint">到货、下架、兑换及异常暂停桌面提醒</span>
+        </div>
+        <button type="button" class="switch on" id="btnToggleNotify" role="switch" aria-checked="true" aria-label="系统通知开关">
+          <span class="track"></span><span id="notifySwitchLabel">已开启</span>
+        </button>
+      </div>
+
       <div class="action-bar">
         <button type="button" id="btnTestNotify">
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M18 8A6 6 0 0 0 6 8c0 7-3 9-3 9h18s-3-2-3-9"/><path d="M13.73 21a2 2 0 0 1-3.46 0"/></svg>
@@ -1846,6 +1872,9 @@ let autoRefresh = true,
     currentUidMasked = '',
     busy = false,
     saving = false,
+    notifyEnabled = true,
+    notifyUsePopup = true,
+    notifyBusy = false,
     openUrl = 'https://www.crealitycloud.cn/shop-center/eshop',
     lastData = null,
     lastTasksInfo = null,
@@ -2508,7 +2537,7 @@ function render(d){
 
   // Watch panel
   $('watchInterval').textContent = `每 ${w.poll_interval || 180} 秒`;
-  $('watchNotify').textContent = w.use_popup ? '浮窗 + 系统通知' : '系统通知';
+  syncNotifyUi(w.notify_enabled !== false, !!w.use_popup);
   $('watchLast').textContent = w.lastCheck || w.lastRun || '—';
   $('watchNext').textContent = w.nextRun || '—';
   $('watchTaskState').textContent = w.taskState ? '任务 · ' + w.taskState : 'CrealityGoodsWatch';
@@ -2791,6 +2820,52 @@ $('btnSign').onclick = async () => {
   }finally{
     b.disabled = false;
     if(span) span.textContent = '立即签到';
+  }
+};
+
+function syncNotifyUi(enabled, usePopup){
+  notifyEnabled = enabled !== false;
+  notifyUsePopup = !!usePopup;
+  const channelEl = $('watchNotify');
+  if(channelEl){
+    channelEl.innerHTML = notifyEnabled
+      ? `<span class="pill ok"><span class="dot"></span>${notifyUsePopup ? '浮窗 + 系统通知' : '系统通知'}</span>`
+      : '<span class="pill off">已关闭</span>';
+  }
+  const sw = $('btnToggleNotify');
+  const lbl = $('notifySwitchLabel');
+  if(sw){
+    sw.classList.toggle('on', notifyEnabled);
+    sw.setAttribute('aria-checked', notifyEnabled ? 'true' : 'false');
+    sw.title = notifyEnabled ? '点击关闭系统通知' : '点击开启系统通知';
+  }
+  if(lbl){
+    lbl.textContent = notifyEnabled ? '已开启' : '已关闭';
+  }
+  const btnTest = $('btnTestNotify');
+  if(btnTest){
+    btnTest.disabled = !notifyEnabled;
+    btnTest.title = notifyEnabled ? '发送一条测试桌面通知' : '系统通知已关闭，开启后可测试';
+  }
+}
+
+$('btnToggleNotify').onclick = async () => {
+  if(notifyBusy) return;
+  const prev = notifyEnabled;
+  const next = !prev;
+  notifyBusy = true;
+  const sw = $('btnToggleNotify');
+  sw.disabled = true;
+  try{
+    const r = await act('toggle_notify', {value: next});
+    if(r && r.ok) syncNotifyUi(next, notifyUsePopup);
+    else syncNotifyUi(prev, notifyUsePopup);
+  }catch(e){
+    syncNotifyUi(prev, notifyUsePopup);
+    toast('操作失败：' + e.message, 'err');
+  }finally{
+    sw.disabled = false;
+    notifyBusy = false;
   }
 };
 
