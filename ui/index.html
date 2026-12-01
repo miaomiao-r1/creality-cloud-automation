@@ -1641,20 +1641,228 @@
     font-size:11.5px;
     color:#cfe4fb;
   }
-  .account-select{
-    background:var(--surface-2);
-    border:1px solid var(--line-strong);
-    border-radius:var(--r-sm);
-    color:var(--text);
-    font-family:var(--font-mono);
-    font-size:12px;
-    padding:5px 9px;
-    max-width:170px;
-    outline:none;
-    cursor:pointer;
+  .acct-switcher{
+    position:relative;
+    display:inline-flex;
+    align-items:center;
   }
-  .account-select:focus{border-color:var(--cyan)}
-  .account-select[hidden]{display:none}
+  .acct-trigger{
+    display:inline-flex;
+    align-items:center;
+    gap:7px;
+    padding:6px 10px 6px 9px;
+    border-radius:var(--r-sm);
+    background:rgba(16, 26, 46, 0.86);
+    border:1px solid var(--line-strong);
+    color:#e2efff;
+    font-size:12px;
+    font-weight:600;
+    cursor:pointer;
+    transition:border-color .16s var(--ease), background .16s var(--ease), box-shadow .16s var(--ease);
+  }
+  .acct-trigger:hover, .acct-trigger[aria-expanded="true"]{
+    border-color:var(--cyan-line);
+    background:rgba(22, 36, 62, 0.94);
+    box-shadow:0 0 0 3px rgba(56, 189, 248, 0.12);
+  }
+  .acct-trigger-icon{width:14px; height:14px; color:var(--cyan); flex:0 0 auto}
+  .acct-trigger-name{
+    font-family:var(--font-mono);
+    max-width:136px;
+    overflow:hidden;
+    text-overflow:ellipsis;
+    white-space:nowrap;
+  }
+  .acct-trigger-badge{
+    font-family:var(--font-mono);
+    font-size:10.5px;
+    padding:1px 6px;
+    border-radius:var(--r-pill);
+    background:var(--cyan-soft);
+    border:1px solid rgba(56, 189, 248, 0.28);
+    color:#7dd3fc;
+  }
+  .acct-chevron{
+    width:13px; height:13px;
+    color:var(--muted);
+    transition:transform .18s var(--ease);
+    flex:0 0 auto;
+  }
+  .acct-trigger[aria-expanded="true"] .acct-chevron{transform:rotate(180deg); color:var(--cyan)}
+  .acct-popover{
+    position:absolute;
+    top:calc(100% + 8px);
+    right:0;
+    width:296px;
+    z-index:160;
+    border-radius:var(--r-lg);
+    background:linear-gradient(180deg, rgba(16, 26, 46, 0.98), rgba(9, 15, 28, 0.99));
+    border:1px solid var(--line-strong);
+    box-shadow:0 24px 60px -12px rgba(0, 0, 0, .85), inset 0 1px 0 rgba(255, 255, 255, .08);
+    backdrop-filter:blur(16px);
+    -webkit-backdrop-filter:blur(16px);
+    padding:10px;
+    animation:riseIn .16s var(--ease);
+  }
+  .acct-popover[hidden]{display:none}
+  .acct-pop-head{
+    display:flex;
+    align-items:center;
+    justify-content:space-between;
+    padding:4px 6px 8px;
+    margin-bottom:6px;
+    border-bottom:1px solid var(--line);
+    font-size:11.5px;
+    color:var(--muted);
+  }
+  .acct-pop-quota{
+    font-family:var(--font-mono);
+    color:var(--cyan);
+    font-weight:700;
+  }
+  .acct-pop-list{
+    display:flex;
+    flex-direction:column;
+    gap:4px;
+    max-height:250px;
+    overflow-y:auto;
+  }
+  .acct-pop-item{
+    width:100%;
+    display:flex;
+    align-items:center;
+    justify-content:space-between;
+    gap:8px;
+    padding:8px 9px;
+    border-radius:var(--r-sm);
+    border:1px solid transparent;
+    background:transparent;
+    color:var(--text);
+    text-align:left;
+    cursor:pointer;
+    transition:background .14s var(--ease), border-color .14s var(--ease);
+  }
+  .acct-pop-item:hover{
+    background:rgba(56, 189, 248, 0.09);
+    border-color:rgba(56, 189, 248, 0.2);
+  }
+  .acct-pop-item.active{
+    background:rgba(16, 185, 129, 0.11);
+    border-color:rgba(52, 211, 153, 0.3);
+    cursor:default;
+  }
+  .acct-pop-left{display:flex; align-items:center; gap:8px; min-width:0; flex:1}
+  .acct-pop-dot{
+    width:7px; height:7px;
+    border-radius:50%;
+    background:var(--dim);
+    flex:0 0 auto;
+  }
+  .acct-pop-item.active .acct-pop-dot{
+    background:var(--ok);
+    box-shadow:0 0 8px rgba(52, 211, 153, .8);
+  }
+  .acct-pop-info{min-width:0; flex:1}
+  .acct-pop-name{
+    font-size:12.5px;
+    font-weight:600;
+    color:#f1f7ff;
+    white-space:nowrap;
+    overflow:hidden;
+    text-overflow:ellipsis;
+  }
+  .acct-pop-sub{
+    font-family:var(--font-mono);
+    font-size:11px;
+    color:var(--muted);
+    margin-top:1px;
+  }
+  .acct-pop-tags{display:flex; align-items:center; gap:4px; flex:0 0 auto}
+  .acct-pop-foot{
+    display:flex;
+    align-items:center;
+    justify-content:space-between;
+    gap:6px;
+    margin-top:8px;
+    padding-top:8px;
+    border-top:1px solid var(--line);
+  }
+  .acct-pop-foot button{flex:1; justify-content:center; font-size:11.5px; padding:6px 8px}
+
+  /* Switching progress bar & glass overlay */
+  .switch-progress{
+    position:fixed;
+    top:0; left:0; right:0;
+    height:3px;
+    z-index:260;
+    background:rgba(14, 24, 44, 0.65);
+    pointer-events:none;
+    opacity:0;
+    transition:opacity .2s var(--ease);
+  }
+  .switch-progress.show{opacity:1}
+  .switch-progress-bar{
+    height:100%;
+    width:0%;
+    background:linear-gradient(90deg, var(--cyan), var(--ok));
+    box-shadow:0 0 12px rgba(56, 189, 248, 0.7);
+    transition:width .28s var(--ease);
+  }
+  .switch-overlay{
+    position:fixed;
+    inset:0;
+    z-index:205;
+    display:none;
+    align-items:center;
+    justify-content:center;
+    padding:20px;
+    background:rgba(4, 7, 14, 0.56);
+    backdrop-filter:blur(5px);
+    -webkit-backdrop-filter:blur(5px);
+  }
+  .switch-overlay.show{display:flex}
+  .switch-card{
+    width:100%;
+    max-width:380px;
+    background:linear-gradient(180deg, rgba(18, 28, 49, 0.96), rgba(11, 18, 32, 0.98));
+    border:1px solid var(--cyan-line);
+    border-radius:var(--r-xl);
+    padding:18px 20px;
+    box-shadow:0 24px 64px rgba(0, 0, 0, .78), inset 0 1px 0 rgba(255, 255, 255, .08);
+    animation:riseIn .18s var(--ease);
+  }
+  .switch-card-head{display:flex; align-items:center; gap:11px; margin-bottom:12px}
+  .switch-spinner{
+    width:18px; height:18px;
+    border-radius:50%;
+    border:2.2px solid rgba(56, 189, 248, 0.25);
+    border-top-color:var(--cyan);
+    animation:spin .75s linear infinite;
+    flex:0 0 auto;
+  }
+  .switch-title{font-family:var(--font-display); font-size:14.5px; font-weight:700; color:#fff}
+  .switch-step{font-size:12px; color:var(--muted); margin-top:2px}
+  .switch-track{
+    height:6px;
+    border-radius:999px;
+    background:rgba(148, 210, 255, 0.12);
+    overflow:hidden;
+  }
+  .switch-track-fill{
+    height:100%;
+    width:0%;
+    border-radius:999px;
+    background:linear-gradient(90deg, var(--cyan), var(--ok));
+    transition:width .28s var(--ease);
+  }
+  .switch-meta{
+    display:flex;
+    justify-content:space-between;
+    margin-top:7px;
+    font-family:var(--font-mono);
+    font-size:11px;
+    color:var(--muted);
+  }
   .modal-card.account-modal-card{max-width:620px}
   .acct-quota-bar{
     display:flex;
@@ -1943,8 +2151,25 @@
     </div>
     <div class="meta-controls">
       <span class="sync-chip" id="updated">同步中…</span>
-      <select class="account-select" id="quickAccountSelect" hidden aria-label="快速切换账号"></select>
-      <button type="button" class="sm ghost account-chip" id="btnAccount" title="管理与切换隔离账号">账号管理</button>
+      <div class="acct-switcher" id="quickAccountSelect">
+        <button type="button" class="acct-trigger" id="btnAccount" aria-haspopup="true" aria-expanded="false" title="切换或管理隔离账号">
+          <svg class="acct-trigger-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M20 21v-2a4 4 0 0 0-4-4H8a4 4 0 0 0-4 4v2"/><circle cx="12" cy="7" r="4"/></svg>
+          <span class="acct-trigger-name" id="btnAccountText">账号管理</span>
+          <span class="acct-trigger-badge" id="btnAccountBadge" hidden>0/5</span>
+          <svg class="acct-chevron" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><polyline points="6 9 12 15 18 9"/></svg>
+        </button>
+        <div class="acct-popover" id="accountPopover" hidden role="menu" aria-label="隔离账号列表">
+          <div class="acct-pop-head">
+            <span>切换隔离账号</span>
+            <span class="acct-pop-quota" id="acctPopQuota">0 / 5</span>
+          </div>
+          <div class="acct-pop-list" id="accountPopoverList"></div>
+          <div class="acct-pop-foot">
+            <button type="button" class="sm ghost" id="btnPopManage">管理账号</button>
+            <button type="button" class="sm primary" id="btnPopAdd">+ 添加账号</button>
+          </div>
+        </div>
+      </div>
       <button type="button" class="sm ghost" id="btnLogoutTop" title="移除当前账号并删除其本地凭证、监控配置、状态与日志">移除账号</button>
       <button type="button" class="switch on" id="autoWrap" role="switch" aria-checked="true">
         <span class="track"></span><span>自动刷新</span>
@@ -2366,6 +2591,21 @@
   </div>
 </div>
 
+<div class="switch-progress" id="switchProgress" aria-hidden="true"><div class="switch-progress-bar" id="switchProgressBar"></div></div>
+<div class="switch-overlay" id="switchOverlay" role="status" aria-live="polite" aria-label="正在切换账号">
+  <div class="switch-card">
+    <div class="switch-card-head">
+      <span class="switch-spinner" aria-hidden="true"></span>
+      <div>
+        <div class="switch-title" id="switchTargetTitle">正在切换账号…</div>
+        <div class="switch-step" id="switchStepText">正在准备账号上下文…</div>
+      </div>
+    </div>
+    <div class="switch-track"><div class="switch-track-fill" id="switchOverlayBar"></div></div>
+    <div class="switch-meta"><span>单视图隔离切换</span><span id="switchPercent">0%</span></div>
+  </div>
+</div>
+
 <div id="overlay" role="dialog" aria-modal="true" aria-labelledby="ov-title">
   <div class="ov-card">
     <div class="ov-title" id="ov-title">面板已停止</div>
@@ -2388,6 +2628,7 @@ let autoRefresh = true,
     maxAccounts = 5,
     editingAccountId = '',
     accountModalBusy = false,
+    switchingAccount = false,
     busy = false,
     saving = false,
     notifyEnabled = true,
@@ -2542,10 +2783,15 @@ $('confirmModal').addEventListener('click', e => {
 });
 document.addEventListener('keydown', e => {
   if(e.key === 'Escape'){
+    closeAccountPopover();
     if($('confirmModal').classList.contains('show')) closeConfirm(false);
     else if($('addressModal').classList.contains('show')) closeAddressModal();
     else if($('accountModal').classList.contains('show')) closeAccountModal();
   }
+});
+document.addEventListener('click', e => {
+  const sw = $('quickAccountSelect');
+  if(sw && !sw.contains(e.target)) closeAccountPopover();
 });
 
 const ACCOUNT_SCOPED_ACTIONS = new Set([
@@ -4188,28 +4434,107 @@ function syncAccountsMeta(list, activeId, maxAcc){
 function updateAccountChip(){
   const cur = accountsList.find(a => a.id === currentAccountId);
   const name = cur ? (cur.label || cur.uid_masked || cur.id) : (currentAccountLabel || currentUidMasked);
-  const countBadge = accountsList.length > 0 ? ` (${accountsList.length}/${maxAccounts})` : '';
-  $('btnAccount').textContent = name ? `账号 ${name}${countBadge}` : '账号管理';
+  $('btnAccountText').textContent = name || '账号管理';
+  const badge = $('btnAccountBadge');
+  if(badge){
+    if(accountsList.length > 0){
+      badge.hidden = false;
+      badge.textContent = `${accountsList.length}/${maxAccounts}`;
+    } else {
+      badge.hidden = true;
+    }
+  }
+}
+
+function closeAccountPopover(){
+  const pop = $('accountPopover');
+  const btn = $('btnAccount');
+  if(pop) pop.hidden = true;
+  if(btn) btn.setAttribute('aria-expanded', 'false');
 }
 
 function renderQuickAccountSelect(){
-  const sel = $('quickAccountSelect');
-  if(!sel) return;
-  if(accountsList.length <= 1){
-    sel.hidden = true;
-    sel.innerHTML = '';
+  const listEl = $('accountPopoverList');
+  const quotaEl = $('acctPopQuota');
+  const addBtn = $('btnPopAdd');
+  if(!listEl) return;
+  if(quotaEl) quotaEl.textContent = `${accountsList.length} / ${maxAccounts}`;
+  if(addBtn){
+    addBtn.disabled = accountsList.length >= maxAccounts;
+    addBtn.title = accountsList.length >= maxAccounts ? `已达到最多 ${maxAccounts} 个隔离账号上限` : '';
+  }
+  if(!accountsList.length){
+    listEl.innerHTML = '<div class="empty-state" style="padding:12px 6px">暂无已登录账号</div>';
     return;
   }
-  sel.hidden = false;
-  sel.innerHTML = accountsList.map(a => {
-    const label = a.display_name || a.label || a.uid_masked || a.id;
-    return `<option value="${esc(a.id)}"${a.id === currentAccountId ? ' selected' : ''}>${esc(label)}</option>`;
+  listEl.innerHTML = accountsList.map(a => {
+    const isActive = a.id === currentAccountId || a.is_active;
+    const mainName = a.label || a.uid_masked || a.id;
+    const subParts = [];
+    if(a.label && a.uid_masked) subParts.push(a.uid_masked);
+    subParts.push(`监控 ${Number(a.target_count || 0)} 件`);
+    return `<button type="button" class="acct-pop-item${isActive ? ' active' : ''}" role="menuitem" data-pop-uid="${esc(a.id)}">
+      <span class="acct-pop-left">
+        <span class="acct-pop-dot" aria-hidden="true"></span>
+        <span class="acct-pop-info">
+          <div class="acct-pop-name">${esc(mainName)}</div>
+          <div class="acct-pop-sub">${esc(subParts.join(' · '))}</div>
+        </span>
+      </span>
+      <span class="acct-pop-tags">
+        ${a.is_watch_reader ? '<span class="pill info">主通道</span>' : ''}
+        ${isActive ? '<span class="pill ok">当前</span>' : ''}
+      </span>
+    </button>`;
   }).join('');
+}
+
+function toggleAccountPopover(){
+  const pop = $('accountPopover');
+  const btn = $('btnAccount');
+  if(!pop || !btn) return;
+  const opening = !!pop.hidden;
+  if(opening){
+    renderQuickAccountSelect();
+    pop.hidden = false;
+    btn.setAttribute('aria-expanded', 'true');
+  } else {
+    closeAccountPopover();
+  }
+}
+
+function setSwitchProgress(visible, percent, title, stepText){
+  const topBar = $('switchProgress');
+  const topFill = $('switchProgressBar');
+  const overlay = $('switchOverlay');
+  const ovFill = $('switchOverlayBar');
+  if(!visible){
+    if(topBar) topBar.classList.remove('show');
+    if(overlay) overlay.classList.remove('show');
+    if(topFill) topFill.style.width = '0%';
+    if(ovFill) ovFill.style.width = '0%';
+    return;
+  }
+  const pct = Math.max(0, Math.min(100, Number(percent) || 0));
+  if(topBar) topBar.classList.add('show');
+  if(overlay) overlay.classList.add('show');
+  if(topFill) topFill.style.width = pct + '%';
+  if(ovFill) ovFill.style.width = pct + '%';
+  if(title && $('switchTargetTitle')) $('switchTargetTitle').textContent = title;
+  if(stepText && $('switchStepText')) $('switchStepText').textContent = stepText;
+  if($('switchPercent')) $('switchPercent').textContent = Math.round(pct) + '%';
 }
 
 async function switchToAccount(accountId){
   const target = String(accountId || '').trim();
-  if(!target || target === currentAccountId) return;
+  if(!target || target === currentAccountId || switchingAccount) return;
+  const targetMeta = accountsList.find(a => a.id === target);
+  const targetName = targetMeta ? (targetMeta.display_name || targetMeta.label || targetMeta.uid_masked || target) : target;
+
+  switchingAccount = true;
+  closeAccountPopover();
+  closeAccountModal();
+  setSwitchProgress(true, 18, `正在切换至「${targetName}」`, '步骤 1/3 · 切换账号隔离上下文…');
   try{
     const r = await api('/api/action', {
       method:'POST',
@@ -4230,11 +4555,16 @@ async function switchToAccount(accountId){
     addrModalSelectedId = '';
     goodsCache = [];
     lastData = null;
-    closeAccountModal();
-    toast(r.msg || '已切换账号', 'ok');
+    updateAccountChip();
+    renderQuickAccountSelect();
+
     if(!appReady){
+      setSwitchProgress(true, 65, `正在切换至「${targetName}」`, '正在校验登录态…');
       const st = await api('/api/auth/status');
       syncAccountsMeta(st.accounts, st.active_account_id, st.max_accounts);
+      setSwitchProgress(true, 100, `已切换至「${targetName}」`, '即将进入控制台…');
+      await new Promise(resolve => setTimeout(resolve, 140));
+      toast(r.msg || '已切换账号', 'ok');
       if(st.authenticated){
         enterMainUI(false);
       } else {
@@ -4242,12 +4572,20 @@ async function switchToAccount(accountId){
       }
       return;
     }
+
+    setSwitchProgress(true, 55, `正在切换至「${targetName}」`, '步骤 2/3 · 并发拉取签到、积分、抽奖与地址…');
     await load();
-    syncLotteryJob();
-    syncBoostJob();
+    setSwitchProgress(true, 88, `正在切换至「${targetName}」`, '步骤 3/3 · 同步任务状态与操作授权…');
+    await Promise.all([syncLotteryJob(), syncBoostJob()]);
+    setSwitchProgress(true, 100, `已切换至「${targetName}」`, '数据同步完成');
+    await new Promise(resolve => setTimeout(resolve, 120));
+    toast(r.msg || `已切换到账号「${targetName}」`, 'ok');
   }catch(e){
     toast('切换账号失败：' + e.message, 'err');
     renderQuickAccountSelect();
+  }finally{
+    switchingAccount = false;
+    setSwitchProgress(false);
   }
 }
 
@@ -4343,9 +4681,28 @@ $('btnAddAccount').onclick = () => {
   closeAccountModal();
   openLoginGate('add');
 };
-$('quickAccountSelect').addEventListener('change', e => {
-  switchToAccount(e.target.value);
+$('accountPopoverList').addEventListener('click', e => {
+  const item = e.target.closest('[data-pop-uid]');
+  if(!item) return;
+  const uid = item.dataset.popUid;
+  if(uid === currentAccountId){
+    closeAccountPopover();
+    return;
+  }
+  switchToAccount(uid);
 });
+$('btnPopManage').onclick = () => {
+  closeAccountPopover();
+  openAccountModal();
+};
+$('btnPopAdd').onclick = () => {
+  closeAccountPopover();
+  if(accountsList.length >= maxAccounts){
+    toast(`已达到最多 ${maxAccounts} 个隔离账号上限`, 'err');
+    return;
+  }
+  openLoginGate('add');
+};
 $('acctList').addEventListener('click', async e => {
   const btn = e.target.closest('[data-acct-op]');
   if(!btn || accountModalBusy) return;
@@ -4562,7 +4919,7 @@ async function openLoginGate(mode){
   }
 }
 
-$('btnAccount').onclick = openAccountModal;
+$('btnAccount').onclick = toggleAccountPopover;
 $('btnAuthBack').onclick = () => enterMainUI(false);
 
 async function handleRemoveAccount(targetId, displayLabel){
