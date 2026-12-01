@@ -21,8 +21,17 @@ import urllib.error
 from datetime import datetime
 
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
+if BASE_DIR not in sys.path:
+    sys.path.insert(0, BASE_DIR)
+
+import account_store  # noqa: E402
+
 CONFIG_PATH = os.path.join(BASE_DIR, "config.json")
+_DEFAULT_CONFIG_PATH = CONFIG_PATH
 LOG_PATH = os.path.join(BASE_DIR, "signin.log")
+
+INTER_ACCOUNT_MIN_SECONDS = 180
+INTER_ACCOUNT_MAX_SECONDS = 720
 
 HOST = "https://www.crealitycloud.cn"
 API_CHECK = "/api/cxy/v2/task/getLastCheckin"
@@ -49,11 +58,19 @@ def is_placeholder(value):
     return upper in PLACEHOLDER_VALUES or bool(_PLACEHOLDER_RE.match(upper))
 
 
-def log(msg):
+def log(msg, log_path=None):
     line = "[%s] %s" % (datetime.now().strftime("%Y-%m-%d %H:%M:%S"), msg)
-    print(line)
     try:
-        with open(LOG_PATH, "a", encoding="utf-8") as f:
+        if sys.stdout is not None:
+            print(line)
+    except Exception:
+        pass
+    target = log_path or LOG_PATH
+    try:
+        parent = os.path.dirname(os.path.abspath(target))
+        if parent and not os.path.exists(parent):
+            os.makedirs(parent, exist_ok=True)
+        with open(target, "a", encoding="utf-8") as f:
             f.write(line + "\n")
     except Exception:
         pass
@@ -106,7 +123,7 @@ def build_headers(cfg):
     }
 
 
-def call_api(cfg, path, payload=None):
+def call_api(cfg, path, payload=None, log_path=None):
     url = HOST + path
     body = json.dumps(payload or {}, separators=(",", ":")).encode("utf-8")
     req = urllib.request.Request(url, data=body, headers=build_headers(cfg), method="POST")
@@ -115,21 +132,21 @@ def call_api(cfg, path, payload=None):
             raw = resp.read().decode("utf-8", "replace")
     except urllib.error.HTTPError as e:
         raw = e.read().decode("utf-8", "replace")
-        log("HTTP 异常 %s：%s" % (e.code, raw[:200]))
+        log("HTTP 异常 %s：%s" % (e.code, raw[:200]), log_path=log_path)
         return {"code": -1, "msg": "HTTP %s" % e.code}
     except Exception as e:
-        log("网络异常：%s" % e)
+        log("网络异常：%s" % e, log_path=log_path)
         return {"code": -1, "msg": str(e)}
 
     try:
         return json.loads(raw)
     except Exception:
-        log("返回非 JSON：%s" % raw[:200])
+        log("返回非 JSON：%s" % raw[:200], log_path=log_path)
         return {"code": -1, "msg": "应答解析失败"}
 
 
-def query_state(cfg):
-    return call_api(cfg, API_CHECK)
+def query_state(cfg, log_path=None):
+    return call_api(cfg, API_CHECK, log_path=log_path)
 
 
 def local_midnight(offset_hours=8):
@@ -156,53 +173,165 @@ def already_signed_today(state):
     return False
 
 
-def do_sign(cfg):
-    return call_api(cfg, API_SIGN)
+def do_sign(cfg, log_path=None):
+    return call_api(cfg, API_SIGN, log_path=log_path)
 
 
-def run_once(cfg, check_only=False):
+def run_once(cfg, check_only=False, log_path=None, account_label=""):
     """执行一轮签到流程，返回退出码：0 成功/已签；2 凭证失效；3 其他失败"""
-    log("用户 UID：%s" % cfg["model_user_id"])
+    prefix = "[%s] " % account_label if account_label else ""
+    log("%s用户 UID：%s" % (prefix, cfg["model_user_id"]), log_path=log_path)
 
-    state = query_state(cfg)
-    log("查询签到状态：%s" % json.dumps(state, ensure_ascii=False)[:400])
+    state = query_state(cfg, log_path=log_path)
+    log("%s查询签到状态：%s" % (prefix, json.dumps(state, ensure_ascii=False)[:400]), log_path=log_path)
 
     if state.get("code") == CODE_INVALID_TOKEN:
-        log("结果：登录凭证已失效（code=4）。请重新获取 model_token 并更新 config.json。")
+        log("%s结果：登录凭证已失效（code=4）。请重新登录更新凭证。" % prefix, log_path=log_path)
         return 2
     if state.get("code") == -1:
-        log("结果：网络异常，本轮失败")
+        log("%s结果：网络异常，本轮失败" % prefix, log_path=log_path)
         return 3
 
     if check_only:
-        log("仅查询模式，结束。")
+        log("%s仅查询模式，结束。" % prefix, log_path=log_path)
         return 0
 
     if already_signed_today(state):
-        log("结果：今日已签到，无需重复操作（直接跳过，不发起签到请求）。")
+        log("%s结果：今日已签到，无需重复操作（直接跳过，不发起签到请求）。" % prefix, log_path=log_path)
         return 0
 
-    result = do_sign(cfg)
-    log("签到返回：%s" % json.dumps(result, ensure_ascii=False)[:500])
+    result = do_sign(cfg, log_path=log_path)
+    log("%s签到返回：%s" % (prefix, json.dumps(result, ensure_ascii=False)[:500]), log_path=log_path)
 
     code = result.get("code")
     if code == CODE_OK:
-        log("结果：签到成功 ✅")
+        log("%s结果：签到成功 ✅" % prefix, log_path=log_path)
         return 0
     if code == CODE_INVALID_TOKEN:
-        log("结果：登录凭证已失效（code=4），请更新 token。")
+        log("%s结果：登录凭证已失效（code=4），请更新 token。" % prefix, log_path=log_path)
         return 2
-    log("结果：签到未成功（code=%s, msg=%s）" % (code, result.get("msg")))
+    log("%s结果：签到未成功（code=%s, msg=%s）" % (prefix, code, result.get("msg")), log_path=log_path)
     return 3
 
 
+def _parse_cli_account(argv):
+    for idx, arg in enumerate(argv):
+        if arg.startswith("--account="):
+            return arg.split("=", 1)[1].strip()
+        if arg == "--account" and idx + 1 < len(argv):
+            return str(argv[idx + 1]).strip()
+    return None
+
+
+def run_multi_checkin(
+    accounts,
+    check_only=False,
+    no_delay=False,
+    jitter_minutes=None,
+    stagger_range=(INTER_ACCOUNT_MIN_SECONDS, INTER_ACCOUNT_MAX_SECONDS),
+    sleep=time.sleep,
+    shuffle=random.shuffle,
+    randint=random.randint,
+    runner=None,
+):
+    """按随机顺序与错峰间隔逐个执行多账号签到，单号失效不阻塞后续账号。"""
+    order = list(accounts or [])
+    if not order:
+        return {"results": [], "ok_count": 0, "token_expired": [], "failed": [], "exit_code": 0}
+
+    shuffle(order)
+
+    if not check_only and not no_delay:
+        jm = int(
+            jitter_minutes
+            if jitter_minutes is not None
+            else (order[0][1].get("random_delay_minutes", 15) or 0)
+        )
+        if jm > 0:
+            sec = randint(0, jm * 60)
+            if sec > 0:
+                log("多账号签到随机延迟 %d 秒（0~%d 分钟窗口）后开始" % (sec, jm), log_path=order[0][2]["signin_log"])
+                sleep(sec)
+
+    results = []
+    ok_count = 0
+    token_expired = []
+    failed = []
+    smin, smax = stagger_range
+
+    for idx, (meta, cfg, paths) in enumerate(order):
+        label = account_store.display_name(meta)
+        s_log = paths["signin_log"]
+
+        if idx > 0 and not check_only and not no_delay and smax >= smin and smax > 0:
+            wait_s = randint(int(smin), int(smax))
+            if wait_s > 0:
+                log("[%s] 错峰等待 %d 秒后开始签到" % (label, wait_s), log_path=s_log)
+                sleep(wait_s)
+
+        log("==== [%s] 创想云签到开始 ====" % label, log_path=s_log)
+        attempts = max(1, int(cfg.get("retry_attempts", 6)))
+        delay = max(10, int(cfg.get("retry_delay", 60)))
+
+        exit_code = 3
+        for i in range(1, attempts + 1):
+            if runner is not None:
+                exit_code = runner(meta, cfg, paths, check_only)
+            else:
+                exit_code = run_once(cfg, check_only=check_only, log_path=s_log, account_label=label)
+            if exit_code in (0, 2):
+                break
+            if i < attempts:
+                log("[%s] 第 %d/%d 次尝试未成功，%d 秒后重试…" % (label, i, attempts, delay), log_path=s_log)
+                sleep(delay)
+
+        results.append({"id": meta["id"], "label": label, "code": exit_code})
+        if exit_code == 0:
+            ok_count += 1
+        elif exit_code == 2:
+            token_expired.append(meta["id"])
+        else:
+            failed.append(meta["id"])
+
+    overall = 3 if failed else (2 if token_expired else 0)
+    return {
+        "results": results,
+        "ok_count": ok_count,
+        "token_expired": token_expired,
+        "failed": failed,
+        "exit_code": overall,
+    }
+
+
 def main():
-    cfg = load_config()
     check_only = "--check" in sys.argv
+    no_delay = "--no-delay" in sys.argv
+    only_id = _parse_cli_account(sys.argv[1:])
+
+    use_multi = (
+        os.path.abspath(CONFIG_PATH) == os.path.abspath(_DEFAULT_CONFIG_PATH)
+        and (only_id is not None or account_store.has_accounts())
+    )
+    if use_multi:
+        try:
+            accounts = account_store.get_signin_accounts(only_id=only_id)
+        except account_store.AccountStoreError as exc:
+            print(str(exc))
+            sys.exit(1)
+        if not accounts:
+            if only_id:
+                print("未找到指定账号或凭证无效：%s" % only_id)
+                sys.exit(1)
+            print("当前没有启用自动签到的账号，已跳过。")
+            sys.exit(0)
+        summary = run_multi_checkin(accounts, check_only=check_only, no_delay=no_delay)
+        sys.exit(summary["exit_code"])
+
+    cfg = load_config()
 
     # 随机延迟：避免每天同一秒整点签到形成固定规律（计划任务触发时间不变）
     jitter_minutes = int(cfg.get("random_delay_minutes", 15) or 0)
-    if jitter_minutes > 0 and not check_only:
+    if jitter_minutes > 0 and not check_only and not no_delay:
         sec = random.randint(0, jitter_minutes * 60)
         log("随机延迟 %d 秒（0~%d 分钟窗口）后开始，避免整点规律签到" % (sec, jitter_minutes))
         time.sleep(sec)

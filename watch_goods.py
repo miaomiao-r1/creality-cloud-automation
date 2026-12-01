@@ -39,9 +39,15 @@ from datetime import datetime
 
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 WATCH_CFG = os.path.join(BASE_DIR, "goods_watch.json")
+_DEFAULT_WATCH_CFG = WATCH_CFG
 WATCH_CFG_EXAMPLE = os.path.join(BASE_DIR, "goods_watch.example.json")
 STATE_PATH = os.path.join(BASE_DIR, "watch_state.json")
+_DEFAULT_STATE_PATH = STATE_PATH
 LOG_PATH = os.path.join(BASE_DIR, "watch.log")
+
+INTER_ACCOUNT_BUY_MIN_SECONDS = 3.0
+INTER_ACCOUNT_BUY_MAX_SECONDS = 8.0
+TOKEN_NOTIFY_COOLDOWN_SECONDS = 12 * 3600
 
 DEFAULT_WATCH_CFG = {
     "poll_interval": 180,
@@ -62,6 +68,7 @@ DEFAULT_WATCH_CFG = {
 }
 
 sys.path.insert(0, BASE_DIR)
+import account_store  # noqa: E402
 from creality_checkin import (  # noqa: E402
     load_config, call_api, build_headers, HOST, CODE_INVALID_TOKEN,
 )
@@ -89,11 +96,15 @@ MISSING_KEY = "_missing_logged"     # 商品缺失提醒去重 {gid: ts}
 MAX_FAILURES = 3                    # 连续失败多少次进入暂停
 
 
-def log(msg):
+def log(msg, log_path=None):
     line = "[%s] %s" % (datetime.now().strftime("%Y-%m-%d %H:%M:%S"), msg)
+    target = log_path or LOG_PATH
     # 先落盘：pythonw 下无控制台，print 可能抛异常
     try:
-        with open(LOG_PATH, "a", encoding="utf-8") as f:
+        parent = os.path.dirname(os.path.abspath(target))
+        if parent and not os.path.exists(parent):
+            os.makedirs(parent, exist_ok=True)
+        with open(target, "a", encoding="utf-8") as f:
             f.write(line + "\n")
     except Exception:
         pass
@@ -133,33 +144,39 @@ def ensure_watch_cfg(cfg_path=None, example_path=None):
     return data
 
 
-def load_watch_cfg():
-    fallback = ensure_watch_cfg(WATCH_CFG, WATCH_CFG_EXAMPLE)
-    if os.path.exists(WATCH_CFG):
+def load_watch_cfg(cfg_path=None):
+    target = cfg_path or WATCH_CFG
+    fallback = ensure_watch_cfg(target, WATCH_CFG_EXAMPLE)
+    if os.path.exists(target):
         try:
-            with open(WATCH_CFG, "r", encoding="utf-8") as f:
+            with open(target, "r", encoding="utf-8") as f:
                 return json.load(f)
         except Exception:
             pass
     return fallback if isinstance(fallback, dict) else copy.deepcopy(DEFAULT_WATCH_CFG)
 
 
-def load_state():
-    if os.path.exists(STATE_PATH):
+def load_state(state_path=None):
+    target = state_path or STATE_PATH
+    if os.path.exists(target):
         try:
-            with open(STATE_PATH, "r", encoding="utf-8") as f:
+            with open(target, "r", encoding="utf-8") as f:
                 return json.load(f)
         except Exception:
             pass
     return {}
 
 
-def save_state(state):
+def save_state(state, state_path=None):
+    target = state_path or STATE_PATH
     try:
-        tmp = STATE_PATH + ".tmp"
+        parent = os.path.dirname(os.path.abspath(target))
+        if parent and not os.path.exists(parent):
+            os.makedirs(parent, exist_ok=True)
+        tmp = target + ".tmp"
         with open(tmp, "w", encoding="utf-8") as f:
             json.dump(state, f, ensure_ascii=False, indent=2)
-        os.replace(tmp, STATE_PATH)
+        os.replace(tmp, target)
     except Exception:
         pass
 
@@ -446,7 +463,7 @@ def format_address_text(addr):
     return " ".join(parts)
 
 
-def resolve_buy_address(cfg, wcfg):
+def resolve_buy_address(cfg, wcfg, log_path=None):
     """取下单用的完整收货地址对象。
 
     官网前端（sureOrder 组件）下单时 address 传的是 userAddressList
@@ -458,25 +475,26 @@ def resolve_buy_address(cfg, wcfg):
     want = wcfg.get("address_id") if isinstance(wcfg, dict) else ""
     selected, meta = select_buy_address(items, want)
     if meta["fallback"] and selected is not None:
-        log("配置的 address_id=%s 未在地址列表中找到，改用默认地址" % meta["configured_id"])
+        log("配置的 address_id=%s 未在地址列表中找到，改用默认地址" % meta["configured_id"], log_path=log_path)
     return selected
 
 
-def try_buy(cfg, g, address):
+def try_buy(cfg, g, address, log_path=None, account_label=""):
+    prefix = "[%s] " % account_label if account_label else ""
     cost = g.get("kwBeans") or 0
     bal = get_balance(cfg)
-    log("下单前检查：积分余额=%s，商品需=%s" % (bal, cost))
+    log("%s下单前检查：积分余额=%s，商品需=%s" % (prefix, bal, cost), log_path=log_path)
     if bal is not None and bal < cost:
-        log("积分不足，放弃下单")
+        log("%s积分不足，放弃下单" % prefix, log_path=log_path)
         return {"code": -2, "msg": "积分不足"}
     if not address or not address.get("id"):
-        log("无收货地址，放弃下单")
+        log("%s无收货地址，放弃下单" % prefix, log_path=log_path)
         return {"code": -3, "msg": "无收货地址"}
     r = call_api(cfg, BUY_API, {
         "id": g["id"], "address": address, "remark": "", "buyNum": 1,
     })
-    log("下单返回（地址id=%s）：%s" % (address.get("id"),
-        json.dumps(r, ensure_ascii=False)[:400]))
+    log("%s下单返回（地址id=%s）：%s" % (prefix, address.get("id"),
+        json.dumps(r, ensure_ascii=False)[:400]), log_path=log_path)
     return r
 
 
@@ -598,29 +616,33 @@ def set_all_auto_buy(wcfg, value, state=None):
 
 # ---------------- 主循环 ----------------
 
-def check_once(cfg, wcfg, state):
-    """一轮真实检查。返回 "ok" / "network" / "token"。"""
+def evaluate_account_watch(
+    cfg,
+    wcfg,
+    state,
+    goods,
+    account_label="",
+    state_path=None,
+    log_path=None,
+    buy_stagger_fn=None,
+):
+    """基于已拉取的商品快照判定单个账号的下架、到货、通知与自动下单。"""
+    prefix = "[%s] " % account_label if account_label else ""
+    title_suffix = " · %s" % account_label if account_label else ""
     targets = wcfg.get("targets") or []
-    goods, err = fetch_goods(cfg, targets)
-    if err == "token":
-        log("登录凭证失效（code=4），请更新 config.json 的 model_token")
-        if is_notify_enabled(wcfg):
-            send_notify(wcfg, "创想云监控已停止", "登录凭证已失效，请更新 config.json 中的 model_token", "")
-        else:
-            log("通知已关闭，跳过凭证失效系统通知")
-        return "token"
-    if err == "network":
-        log("接口请求失败（网络异常/HTTP 5xx/429），本轮计入连续失败")
-        return "network"
 
     if not goods:
         if targets:
-            log("商品目录返回为空，跳过本轮库存与下架判定（防误报）")
-        return "ok"
+            log("%s商品目录返回为空，跳过本轮库存与下架判定（防误报）" % prefix, log_path=log_path)
+        return {"changed": False, "buy_attempted": False, "bought_count": 0}
 
     target_ids = {str(t.get("id")) for t in targets}
     changed = False
+    buy_attempted = False
+    bought_count = 0
+    staggered = False
     now_ts = int(time.time())
+
     for t in targets:
         gid = t.get("id")
         g = goods.get(gid)
@@ -639,19 +661,22 @@ def check_once(cfg, wcfg, state):
             if not st.get("delisted_notified_at"):
                 detected_at = int(st.get("delisted_at") or now_ts)
                 ts_text = _fmt_ts(detected_at)
-                log("⚠ 检测到商品已下架：%s（%s，监测时间 %s）" % (name, gid, ts_text))
+                log("%s⚠ 检测到商品已下架：%s（%s，监测时间 %s）" % (prefix, name, gid, ts_text), log_path=log_path)
                 if is_notify_enabled(wcfg):
-                    send_notify(wcfg, "创想云商品下架提醒",
-                                "%s 已被官方下架（监测时间：%s）" % (name, ts_text),
-                                wcfg.get("open_url", ""))
+                    send_notify(
+                        wcfg,
+                        "创想云商品下架提醒" + title_suffix,
+                        "%s 已被官方下架（监测时间：%s）" % (name, ts_text),
+                        wcfg.get("open_url", ""),
+                    )
                 else:
-                    log("通知已关闭，跳过下架系统通知：%s" % name)
+                    log("%s通知已关闭，跳过下架系统通知：%s" % (prefix, name), log_path=log_path)
                 st["delisted_notified_at"] = now_ts
                 changed = True
             continue
 
         if st.get("delisted") or st.get("delisted_at") or st.get("delisted_notified_at"):
-            log("商品已重新上架：%s" % name)
+            log("%s商品已重新上架：%s" % (prefix, name), log_path=log_path)
             st["delisted"] = False
             st["delisted_at"] = 0
             st["delisted_notified_at"] = 0
@@ -662,7 +687,7 @@ def check_once(cfg, wcfg, state):
 
         if not stock:
             if st.get("in_stock"):
-                log("%s 又缺货了" % name)
+                log("%s%s 又缺货了" % (prefix, name), log_path=log_path)
                 st["in_stock"] = False
                 changed = True
             continue
@@ -671,19 +696,22 @@ def check_once(cfg, wcfg, state):
         if not st.get("in_stock"):
             st["in_stock"] = True
             changed = True
-            log("★ 检测到到货：%s，剩余 %s，需 %s 积分" % (name, remain, g.get("kwBeans")))
+            log("%s★ 检测到到货：%s，剩余 %s，需 %s 积分" % (prefix, name, remain, g.get("kwBeans")), log_path=log_path)
             if not is_notify_enabled(wcfg):
-                log("通知已关闭，跳过到货系统通知：%s" % name)
+                log("%s通知已关闭，跳过到货系统通知：%s" % (prefix, name), log_path=log_path)
             else:
                 cooldown = int(wcfg.get("notify_cooldown", 600))
                 quiet = time.time() - int(st.get("notified_at") or 0) < cooldown
                 if quiet:
-                    log("距上次提醒 %d 秒，处于 %d 秒冷却期内，本轮不弹窗"
-                        % (int(time.time() - int(st.get("notified_at") or 0)), cooldown))
+                    log("%s距上次提醒 %d 秒，处于 %d 秒冷却期内，本轮不弹窗"
+                        % (prefix, int(time.time() - int(st.get("notified_at") or 0)), cooldown), log_path=log_path)
                 else:
-                    send_notify(wcfg, "创想云到货提醒",
-                                "%s 已补货，剩余 %s 件，需 %s 积分" % (name, remain, g.get("kwBeans")),
-                                wcfg.get("open_url", ""))
+                    send_notify(
+                        wcfg,
+                        "创想云到货提醒" + title_suffix,
+                        "%s 已补货，剩余 %s 件，需 %s 积分" % (name, remain, g.get("kwBeans")),
+                        wcfg.get("open_url", ""),
+                    )
                     st["notified_at"] = int(time.time())
 
         if target_auto_buy(wcfg, t, state) and not st.get("bought"):
@@ -694,34 +722,49 @@ def check_once(cfg, wcfg, state):
 
             if limit > 0 and attempts >= limit:
                 if st.get("limit_logged") != today:
-                    log("%s 今日自动下单尝试已达上限（%d 次），今天不再尝试" % (name, attempts))
+                    log("%s%s 今日自动下单尝试已达上限（%d 次），今天不再尝试" % (prefix, name, attempts), log_path=log_path)
                     st["limit_logged"] = today
                     changed = True
                 continue
             if now_ts - int(st.get("last_buy_at") or 0) < cooldown:
                 if not st.get("cooldown_logged"):
-                    log("%s 距上次自动下单尝试不足 %d 秒，冷却中本轮跳过" % (name, cooldown))
+                    log("%s%s 距上次自动下单尝试不足 %d 秒，冷却中本轮跳过" % (prefix, name, cooldown), log_path=log_path)
                     st["cooldown_logged"] = True
                     changed = True
                 continue
 
-            addr = resolve_buy_address(cfg, wcfg)
-            r = try_buy(cfg, g, addr)
+            if buy_stagger_fn is not None and not staggered:
+                buy_stagger_fn()
+                staggered = True
+
+            buy_attempted = True
+            if log_path is None and not account_label:
+                addr = resolve_buy_address(cfg, wcfg)
+                r = try_buy(cfg, g, addr)
+            else:
+                addr = resolve_buy_address(cfg, wcfg, log_path=log_path)
+                r = try_buy(cfg, g, addr, log_path=log_path, account_label=account_label)
+
             st["buy_attempts_date"] = today
             st["buy_attempts"] = attempts + 1
-            st["last_buy_at"] = now_ts
+            st["last_buy_at"] = int(time.time())
             st["cooldown_logged"] = False
             changed = True
             if r.get("code") == 0:
                 st["bought"] = True
-                log("自动下单成功：%s（该商品自动购买已停止，其他商品不受影响）" % name)
+                bought_count += 1
+                log("%s自动下单成功：%s（该商品自动购买已停止，其他商品不受影响）" % (prefix, name), log_path=log_path)
                 if is_notify_enabled(wcfg):
-                    send_notify(wcfg, "创想云自动兑换成功",
-                                "%s 已下单，扣除 %s 积分；该商品自动购买已停止" % (name, g.get("kwBeans")), "")
+                    send_notify(
+                        wcfg,
+                        "创想云自动兑换成功" + title_suffix,
+                        "%s 已下单，扣除 %s 积分；该商品自动购买已停止" % (name, g.get("kwBeans")),
+                        "",
+                    )
                 else:
-                    log("通知已关闭，跳过自动兑换成功系统通知：%s" % name)
+                    log("%s通知已关闭，跳过自动兑换成功系统通知：%s" % (prefix, name), log_path=log_path)
             else:
-                log("自动下单未成功：%s（%d 秒冷却后再试）" % (r.get("msg"), cooldown))
+                log("%s自动下单未成功：%s（%d 秒冷却后再试）" % (prefix, r.get("msg"), cooldown), log_path=log_path)
 
     missing_log = state.get(MISSING_KEY)
     if isinstance(missing_log, dict):
@@ -731,7 +774,198 @@ def check_once(cfg, wcfg, state):
             changed = True
 
     if changed:
-        save_state(state)
+        save_state(state, state_path)
+    return {"changed": changed, "buy_attempted": buy_attempted, "bought_count": bought_count}
+
+
+def check_once(cfg, wcfg, state):
+    """一轮真实检查。返回 "ok" / "network" / "token"。"""
+    targets = wcfg.get("targets") or []
+    goods, err = fetch_goods(cfg, targets)
+    if err == "token":
+        log("登录凭证失效（code=4），请更新 config.json 的 model_token")
+        if is_notify_enabled(wcfg):
+            send_notify(wcfg, "创想云监控已停止", "登录凭证已失效，请更新 config.json 中的 model_token", "")
+        else:
+            log("通知已关闭，跳过凭证失效系统通知")
+        return "token"
+    if err == "network":
+        log("接口请求失败（网络异常/HTTP 5xx/429），本轮计入连续失败")
+        return "network"
+
+    evaluate_account_watch(cfg, wcfg, state, goods)
+    return "ok"
+
+
+def fetch_goods_shared(reader_candidates, all_targets, fetch_fn=None, log_fn=None):
+    """单通道拉取商品目录：每轮只使用一个有效账号请求一次，token 失效时自动故障转移。"""
+    fetch = fetch_fn or fetch_goods
+    emit = log_fn or (lambda m: log(m))
+    expired_ids = []
+    last_used_id = None
+    if not reader_candidates:
+        return None, "token", None, []
+
+    for meta, cfg in reader_candidates:
+        aid = meta["id"]
+        last_used_id = aid
+        goods, err = fetch(cfg, all_targets)
+        if err is None:
+            return goods, None, aid, expired_ids
+        if err == "token":
+            expired_ids.append(aid)
+            emit("监控通道账号 %s 凭证已失效（code=4），尝试切换下一个有效账号" % account_store.display_name(meta))
+            continue
+        return None, "network", aid, expired_ids
+
+    return None, "token", last_used_id, expired_ids
+
+
+def _notify_expired_accounts(expired_ids, loaded_entries, channel_log_path):
+    if not expired_ids:
+        return
+    entry_map = {m["id"]: (m, c, p, wc, st) for m, c, p, wc, st in loaded_entries}
+    now_ts = int(time.time())
+    for eid in expired_ids:
+        if eid in entry_map:
+            meta, _, paths, wcfg, st = entry_map[eid]
+            label = account_store.display_name(meta)
+        else:
+            meta = account_store.get_account(eid) or {"id": eid}
+            paths = account_store.account_paths(eid)
+            wcfg = load_watch_cfg(paths["watch_cfg"])
+            st = load_state(paths["watch_state"])
+            label = account_store.display_name(meta)
+        log("[%s] 登录凭证已失效（code=4），请重新登录更新凭证" % label, log_path=paths["watch_log"])
+        last_notified = int(st.get("_token_notified_at") or 0)
+        if now_ts - last_notified >= TOKEN_NOTIFY_COOLDOWN_SECONDS and is_notify_enabled(wcfg):
+            send_notify(
+                wcfg,
+                "创想云监控凭证失效 · %s" % label,
+                "该账号登录凭证已失效，请重新登录以恢复其监控通道或自动下单能力",
+                "",
+            )
+            st["_token_notified_at"] = now_ts
+            save_state(st, paths["watch_state"])
+        elif channel_log_path:
+            log("[%s] 凭证失效（通知冷却中或通知已关闭）" % label, log_path=channel_log_path)
+
+
+def run_multi_scheduled_cycle(
+    reader_candidates,
+    watch_entries,
+    channel_state,
+    channel_state_path=None,
+    channel_log_path=None,
+    fetch_fn=None,
+    sleep=time.sleep,
+    rand=random.uniform,
+):
+    """多账号单通道共享监控一轮调度：1x 拉取商品目录，逐账号隔离判定与错峰下单。"""
+    if backoff_remaining(channel_state) > 0:
+        return "skip"
+    if time.time() < int(channel_state.get(NEXT_CHECK_KEY) or 0):
+        return "skip"
+
+    loaded_entries = []
+    for meta, cfg, paths in (watch_entries or []):
+        wcfg = load_watch_cfg(paths["watch_cfg"])
+        st = load_state(paths["watch_state"])
+        loaded_entries.append((meta, cfg, paths, wcfg, st))
+
+    primary_reader_id = reader_candidates[0][0]["id"] if reader_candidates else ""
+    chan_wcfg = next(
+        (wc for m, _, _, wc, _ in loaded_entries if m["id"] == primary_reader_id),
+        loaded_entries[0][3] if loaded_entries else copy.deepcopy(DEFAULT_WATCH_CFG),
+    )
+
+    schedule_next(channel_state, chan_wcfg)
+
+    union_map = {}
+    for _, _, _, wcfg, _ in loaded_entries:
+        for t in (wcfg.get("targets") or []):
+            gid = t.get("id")
+            if gid and gid not in union_map:
+                union_map[gid] = dict(t)
+    union_targets = list(union_map.values())
+
+    if not union_targets:
+        save_state(channel_state, channel_state_path)
+        return "ok"
+
+    base = max(30, int(chan_wcfg.get("poll_interval", 180)))
+    log(
+        "==== 共享监控检查开始（基准 %ss%s，覆盖 %d 个账号 / %d 个目标商品）===="
+        % (base, "，夜间降频窗口" if in_quiet_hours(chan_wcfg) else "", len(loaded_entries), len(union_targets)),
+        log_path=channel_log_path,
+    )
+
+    try:
+        goods, err, used_id, expired_ids = fetch_goods_shared(
+            reader_candidates,
+            union_targets,
+            fetch_fn=fetch_fn,
+            log_fn=lambda m: log(m, log_path=channel_log_path),
+        )
+    except Exception:
+        import traceback
+        log("共享监控通道异常：%s" % traceback.format_exc().replace("\n", " | ")[:600], log_path=channel_log_path)
+        goods, err, used_id, expired_ids = None, "network", None, []
+
+    _notify_expired_accounts(expired_ids, loaded_entries, channel_log_path)
+
+    if err == "token":
+        log("所有可用账号凭证均已失效，本轮监控停止", log_path=channel_log_path)
+        save_state(channel_state, channel_state_path)
+        return "token"
+
+    if err == "network":
+        entered, pause = note_failure(channel_state, chan_wcfg)
+        if entered:
+            log("连续失败 %d 次，共享监控通道暂停 %d 分钟" % (MAX_FAILURES, pause), log_path=channel_log_path)
+            notify_cfg = next((wc for _, _, _, wc, _ in loaded_entries if is_notify_enabled(wc)), None)
+            if notify_cfg is not None:
+                send_notify(
+                    notify_cfg,
+                    "创想云监控已暂停",
+                    "连续 %d 次请求失败，暂停 %d 分钟后自动恢复" % (MAX_FAILURES, pause),
+                    "",
+                )
+        save_state(channel_state, channel_state_path)
+        return "network"
+
+    note_success(channel_state)
+    save_state(channel_state, channel_state_path)
+
+    prev_buy_attempted = False
+    for meta, cfg, paths, wcfg, st in loaded_entries:
+        if not (wcfg.get("targets") or []):
+            continue
+        label = account_store.display_name(meta)
+
+        def _make_stagger(had_prev, target_label, target_log):
+            def _stagger():
+                if not had_prev:
+                    return
+                wait_s = float(rand(INTER_ACCOUNT_BUY_MIN_SECONDS, INTER_ACCOUNT_BUY_MAX_SECONDS))
+                wait_s = max(INTER_ACCOUNT_BUY_MIN_SECONDS, min(INTER_ACCOUNT_BUY_MAX_SECONDS, wait_s))
+                log("[%s] 多账号错峰下单等待 %.1f 秒" % (target_label, wait_s), log_path=target_log)
+                sleep(wait_s)
+            return _stagger
+
+        res = evaluate_account_watch(
+            cfg,
+            wcfg,
+            st,
+            goods,
+            account_label=label,
+            state_path=paths["watch_state"],
+            log_path=paths["watch_log"],
+            buy_stagger_fn=_make_stagger(prev_buy_attempted, label, paths["watch_log"]),
+        )
+        if res.get("buy_attempted"):
+            prev_buy_attempted = True
+
     return "ok"
 
 
@@ -797,8 +1031,68 @@ def run_scheduled_cycle(cfg, wcfg, state):
     return status
 
 
+def _active_watch_cfg_for_cli():
+    aid = account_store.get_active_account_id()
+    if aid:
+        return load_watch_cfg(account_store.account_paths(aid)["watch_cfg"])
+    return copy.deepcopy(DEFAULT_WATCH_CFG)
+
+
 def main():
     global USE_POPUP
+    use_multi = (
+        os.path.abspath(WATCH_CFG) == os.path.abspath(_DEFAULT_WATCH_CFG)
+        and os.path.abspath(STATE_PATH) == os.path.abspath(_DEFAULT_STATE_PATH)
+        and account_store.has_accounts()
+    )
+    if use_multi:
+        wcfg_cli = _active_watch_cfg_for_cli()
+        USE_POPUP = bool(wcfg_cli.get("use_popup", True))
+        if "--test-toast" in sys.argv:
+            if not is_notify_enabled(wcfg_cli):
+                log("提示：当前配置已关闭通知（notify_enabled=false），仍执行手动命令行测试通知…")
+            else:
+                log("测试通知…")
+            notify("创想云监控", "这是一条测试通知，看到说明系统通知正常", wcfg_cli.get("open_url", ""))
+            return
+        if "--test-popup" in sys.argv:
+            log("测试浮窗…")
+            notify_popup("创想云到货提醒", "示例商品已补货，剩余 10 件，需 100 积分")
+            return
+
+        chan_state_path = account_store.channel_state_path()
+        chan_log_path = account_store.channel_log_path()
+        if "--once" in sys.argv:
+            readers, entries = account_store.get_watch_accounts()
+            if not entries:
+                return
+            run_multi_scheduled_cycle(
+                readers, entries, load_state(chan_state_path),
+                channel_state_path=chan_state_path, channel_log_path=chan_log_path,
+            )
+            return
+
+        guard = only_instance()
+        if guard is None:
+            log("已有监控实例在运行，本进程退出", log_path=chan_log_path)
+            return
+        chan_state = load_state(chan_state_path)
+        log("==== 多账号单通道监控启动 ====", log_path=chan_log_path)
+        while True:
+            readers, entries = account_store.get_watch_accounts()
+            if not readers:
+                return
+            status = run_multi_scheduled_cycle(
+                readers, entries, chan_state,
+                channel_state_path=chan_state_path, channel_log_path=chan_log_path,
+            )
+            if status == "token":
+                return
+            wait = backoff_remaining(chan_state)
+            if wait <= 0:
+                wait = max(5, int(chan_state.get(NEXT_CHECK_KEY) or 0) - time.time())
+            time.sleep(min(wait, 1800))
+
     try:
         cfg = load_config()
     except SystemExit:
