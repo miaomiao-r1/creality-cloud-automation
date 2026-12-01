@@ -21,6 +21,7 @@ import subprocess
 import sys
 import threading
 import time
+import uuid
 import webbrowser
 from datetime import datetime
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -50,12 +51,24 @@ _DEFAULT_WATCH_LOG = wg.LOG_PATH
 TASK_SIGN = "CrealityDailySignin"
 TASK_WATCH = "CrealityGoodsWatch"
 DEFAULT_SIGN_TIME = "08:30"
-DEFAULT_WATCH_INTERVAL_MIN = 5
+# 计划任务每分钟唤起一次 watch_goods.py --once，
+# 真正的请求节奏由 watch_state.json 的 _next_check（180s ± 30% 抖动）决定，
+# 因此外部触发再频繁也不会放大对服务端的请求量。
+DEFAULT_WATCH_INTERVAL_MIN = 1
+
+PREWARM_IDLE_SECONDS = 600   # 面板无任何 API 交互超过该时长后暂停预热，避免无人值守空转
+REFRESH_COOLDOWN_SECONDS = 10  # 手动「刷新」最小间隔，避免连点放大上游请求
+CACHE_FAIL_COOLDOWN = 60     # loader 失败后的短冷却，冷却期内不再穿透打上游
 
 _lock = threading.Lock()
 _cache_lock = threading.Lock()
+_action_lock = threading.Lock()   # 高敏写动作（下单/加监控/签到/刷新）串行执行
 _cache = {}          # key -> (ts, value)
 CACHE_TTL = 300   # 面板数据缓存 TTL：降低对服务端的请求频率（页面"刷新"按钮会强制清缓存）
+# 失败短冷却标记：写在缓存项的值里，_cache.clear() 时一并失效，不产生额外全局状态
+_CACHE_FAIL_MARK = "_ui_cache_failed"
+_last_refresh_at = 0.0
+_last_ui_activity_at = time.time()
 _task_notice = None
 _task_notice_lock = threading.Lock()
 
@@ -77,6 +90,19 @@ def say(msg):
             sys.stdout.flush()
     except Exception:
         pass
+
+
+def mark_ui_activity(now=None):
+    """记录一次真实的界面交互，用于判断面板是否仍有人在使用。"""
+    global _last_ui_activity_at
+    _last_ui_activity_at = float(now if now is not None else time.time())
+    return _last_ui_activity_at
+
+
+def should_run_prewarm(now=None):
+    """面板空闲超过 PREWARM_IDLE_SECONDS 后返回 False，暂停后台预热。"""
+    now_ts = float(now if now is not None else time.time())
+    return (now_ts - _last_ui_activity_at) <= PREWARM_IDLE_SECONDS
 
 
 def _is_legacy_override():
@@ -135,7 +161,8 @@ def _clear_account_cache(aid=None):
                 if key.startswith(prefix):
                     _cache.pop(key, None)
         else:
-            for key in ("sign", "account", "lottery", "lottery_boost", "boost_coupons", "addresses"):
+            for key in ("sign", "account", "lottery", "lottery_boost",
+                        "boost_coupons", "addresses", "goods", "goods_raw"):
                 _cache.pop(key, None)
 
 
@@ -187,7 +214,7 @@ def quiet_call(cfg, path, payload=None, method="POST", extra_headers=None):
             url += ("&" if "?" in url else "?") + query
     else:
         body = json.dumps(payload or {}, separators=(",", ":")).encode("utf-8")
-    headers = cc.build_headers(cfg)
+    headers = cc.build_headers(cfg, method=method, path=path)
     if extra_headers:
         headers.update(extra_headers)
     req = urllib.request.Request(url, data=body, headers=headers, method=method)
@@ -195,7 +222,14 @@ def quiet_call(cfg, path, payload=None, method="POST", extra_headers=None):
         with urllib.request.urlopen(req, timeout=15) as resp:
             raw = resp.read().decode("utf-8", "replace")
     except urllib.error.HTTPError as e:
-        return {"code": -1, "msg": "HTTP %s" % e.code}
+        # 保留 HTTP 状态与 Retry-After，供上层判定 429 限流并立即熔断
+        return {
+            "code": -1,
+            "msg": "HTTP %s" % e.code,
+            "http_status": e.code,
+            "rate_limited": e.code == 429,
+            "retry_after": cc.parse_retry_after(e.headers.get("Retry-After") if e.headers else None),
+        }
     except Exception as e:
         return {"code": -1, "msg": str(e)}
     try:
@@ -209,6 +243,9 @@ def quiet_goods(cfg):
     goods = {}
     for page in range(1, wg.MAX_GOODS_PAGES + 1):
         r = quiet_call(cfg, wg.LIST_API, {"page": page, "pageSize": 20})
+        # 429 限流：立即停手并上抛 ratelimit，由上层熔断而不是继续翻页/换号重试
+        if r.get("http_status") == 429 or r.get("rate_limited"):
+            return None, "ratelimit"
         if r.get("code") == cc.CODE_INVALID_TOKEN:
             return None, "token"
         if r.get("code") != 0:
@@ -233,11 +270,29 @@ def quiet_goods(cfg):
     return goods, None
 
 
+def _cache_failed(entry):
+    """判断缓存项是否为「loader 抛异常」的失败标记项。"""
+    return (
+        isinstance(entry, tuple) and len(entry) == 2
+        and isinstance(entry[1], dict) and entry[1].get(_CACHE_FAIL_MARK) is True
+    )
+
+
 def cached(key, ttl, loader):
-    """带 TTL 的单值缓存；loader 异常时返回旧值"""
+    """带 TTL 的单值缓存；loader 异常时返回旧值，并在 CACHE_FAIL_COOLDOWN 内不穿透重打上游。
+
+    失败状态同样写进 _cache[key]，因此 _cache.clear() / 切号清理会一并把冷却标记清掉，
+    不会残留到下一次真实请求。
+    """
+    now = time.time()
     with _cache_lock:
         hit = _cache.get(key)
-    if hit and time.time() - hit[0] < ttl:
+    if hit and _cache_failed(hit):
+        # 失败冷却：冷却期内直接复用失败结果，不再穿透调用 loader
+        if now - hit[0] < CACHE_FAIL_COOLDOWN:
+            return hit[1]
+        hit = None
+    if hit and now - hit[0] < ttl:
         return hit[1]
     try:
         val = loader()
@@ -246,8 +301,14 @@ def cached(key, ttl, loader):
         return val
     except Exception as e:
         if hit:
+            # 已有旧缓存时续期返回旧值，避免上游异常时被高频点击打爆
+            with _cache_lock:
+                _cache[key] = (time.time(), hit[1])
             return hit[1]
-        return {"error": str(e)}
+        failed = {_CACHE_FAIL_MARK: True, "error": str(e)}
+        with _cache_lock:
+            _cache[key] = (time.time(), failed)
+        return failed
 
 
 def read_tail(path, n=10):
@@ -412,6 +473,9 @@ def load_goods_map():
     if cfg:
         tried.add(aid)
         goods, err = quiet_goods(cfg)
+        if err == "ratelimit":
+            # 429 限流：直接熔断，绝不盲目轮询故障转移到其他账号
+            return None, "ratelimit"
         if err != "token":
             return goods, err
 
@@ -421,6 +485,8 @@ def load_goods_map():
             continue
         tried.add(meta["id"])
         goods, err = quiet_goods(cand_cfg)
+        if err == "ratelimit":
+            return None, "ratelimit"
         if err != "token":
             return goods, err
 
@@ -428,10 +494,88 @@ def load_goods_map():
 
 
 def goods_cached():
+    aid = _active_account_id()
+
     def loader():
         goods, err = load_goods_map()
         return {"items": [normalize_goods(g) for g in (goods or {}).values()], "err": err}
-    return cached("goods", CACHE_TTL, loader)
+    pack = cached(_acct_cache_key("goods", aid), CACHE_TTL, loader)
+    if not isinstance(pack, dict):
+        return {"items": [], "err": "network"}
+    if pack.get(_CACHE_FAIL_MARK):
+        # 失败冷却中的占位项不直接外泄给页面，统一按网络失败呈现
+        return {"items": [], "err": "network", "error": pack.get("error")}
+    return pack
+
+
+def _fetch_goods_for_cache(cfg=None):
+    """取商品原始字典：显式给出 cfg 时只查该账号，否则走 load_goods_map()（含多账号故障转移）。"""
+    if cfg is not None:
+        return quiet_goods(cfg)
+    return load_goods_map()
+
+
+def _goods_raw_cached(cfg=None):
+    """按当前激活账号缓存原始商品字典 {gid: raw_goods}，TTL = CACHE_TTL。
+
+    点击「加入监控 / 立即兑换」时优先命中该缓存，避免每次点击都全量翻页拉 20 页目录。
+    返回 (map_or_None, err)：err 取值 None / "token" / "network" / "ratelimit" / "no_config" / "fail"。
+    ratelimit 与拉取失败的结果都不会被当作正常命中缓存返回。
+    """
+    aid = _active_account_id()
+
+    def loader():
+        goods, err = _fetch_goods_for_cache(cfg)
+        if err or not isinstance(goods, dict) or not goods:
+            # 错误/空失败结果绝不缓存成正常命中：抛出以走 CACHE_FAIL_COOLDOWN 短冷却
+            raise RuntimeError(err or "network")
+        return {"map": goods, "err": None}
+
+    pack = cached(_acct_cache_key("goods_raw", aid), CACHE_TTL, loader)
+    if not isinstance(pack, dict):
+        return None, "fail"
+    if pack.get(_CACHE_FAIL_MARK):
+        # 失败/限流都不会作为正常命中返回，只把真实失败原因上抛给调用方
+        reason = str(pack.get("error") or "").strip()
+        if reason in ("ratelimit", "token", "network", "no_config"):
+            return None, reason
+        return None, "fail"
+    err = pack.get("err")
+    if err:
+        return None, err
+    gmap = pack.get("map")
+    if not isinstance(gmap, dict) or not gmap:
+        # 空结果是失败，不得当作正常命中缓存
+        return None, "fail"
+    return gmap, None
+
+
+def _lookup_goods_raw(gid, cfg=None):
+    """按 gid 取单个原始商品字典；仅当缓存未命中或缺少目标 gid 时才回源一次。
+
+    返回 (raw_goods_or_None, err)。回源同样只发一次请求，并把结果写回按账号分桶的缓存。
+    """
+    aid = _active_account_id()
+    gmap, err = _goods_raw_cached(cfg)
+    if isinstance(gmap, dict) and gid in gmap:
+        return gmap.get(gid), err
+    if not isinstance(gmap, dict):
+        # 拉取失败 / 限流 / 无凭证：直接上抛，绝不在失败后再补打一次上游
+        return None, err or "fail"
+    # 缓存命中完整字典但缺少目标商品（列表已更新/商品下架）：回源一次并刷新缓存
+    fresh, fresh_err = _fetch_goods_for_cache(cfg)
+    if fresh_err == "ratelimit":
+        with _cache_lock:
+            _cache[_acct_cache_key("goods_raw", aid)] = (
+                time.time(), {_CACHE_FAIL_MARK: True, "error": "ratelimit"})
+        return None, "ratelimit"
+    if isinstance(fresh, dict) and fresh:
+        with _cache_lock:
+            _cache[_acct_cache_key("goods_raw", aid)] = (
+                time.time(), {"map": fresh, "err": None})
+    if isinstance(fresh, dict) and gid in fresh:
+        return fresh.get(gid), fresh_err
+    return None, fresh_err or "fail"
 
 
 def normalize_goods(g):
@@ -591,7 +735,12 @@ def addresses_cached():
         raw_list, err = wg.fetch_addresses(cfg, caller=quiet_call)
         items = [x for x in (normalize_address(a) for a in raw_list) if x]
         return {"raw": raw_list, "items": items, "err": err}
-    return cached(_acct_cache_key("addresses", aid), CACHE_TTL, loader)
+    pack = cached(_acct_cache_key("addresses", aid), CACHE_TTL, loader)
+    if not isinstance(pack, dict):
+        return {"raw": [], "items": [], "err": "network"}
+    if pack.get(_CACHE_FAIL_MARK):
+        return {"raw": [], "items": [], "err": "network", "error": pack.get("error")}
+    return pack
 
 
 def build_address_summary(wcfg, addr_pack, cfg=None):
@@ -620,6 +769,80 @@ def build_address_summary(wcfg, addr_pack, cfg=None):
     }
 
 
+def _cached_address_pack(aid):
+    """只读取该账号已缓存（未过期）的 addresses 分包，绝不触发上游请求。"""
+    key = _acct_cache_key("addresses", aid)
+    with _cache_lock:
+        entry = _cache.get(key)
+    if not entry or _cache_failed(entry):
+        return None
+    if time.time() - entry[0] >= CACHE_TTL:
+        return None
+    pack = entry[1]
+    return pack if isinstance(pack, dict) else None
+
+
+def detect_cross_account_address_reuse():
+    """跨账号收货地址/手机号复用提示：纯本地扫描已缓存地址，绝不发起任何上游请求。
+
+    仅比较每个账号「当前实际会用于下单」的那一条地址（watch_cfg 的 address_id 命中项，
+    否则为官网默认地址，再否则首条），若 ≥2 个不同账号出现相同非空手机号或相同非空完整
+    地址文本，则返回简洁中文告警；否则返回空串。
+    """
+    if _is_legacy_override():
+        return ""
+    try:
+        accounts = account_store.list_accounts()
+    except Exception:
+        return ""
+    if len(accounts) < 2:
+        return ""
+
+    picked = []   # [(aid, label, addr)]
+    for meta in accounts:
+        aid = meta.get("id")
+        if not aid:
+            continue
+        pack = _cached_address_pack(aid)
+        if not pack:
+            continue
+        raw_list = [a for a in (pack.get("raw") or []) if isinstance(a, dict)]
+        if not raw_list:
+            continue
+        wcfg = account_store._read_json_dict(
+            account_store.account_paths(aid)["watch_cfg"]) or {}
+        want = str(wcfg.get("address_id") or "").strip()
+        selected, _ = wg.select_buy_address(raw_list, want)
+        if isinstance(selected, dict):
+            picked.append((aid, account_store.display_name(meta), selected))
+
+    if len(picked) < 2:
+        return ""
+
+    groups = {}
+    for aid, label, addr in picked:
+        phone = str(wg.format_address_phone(addr) or "").strip()
+        text = str(wg.format_address_text(addr) or "").strip()
+        if phone:
+            groups.setdefault(("phone", phone), set()).add((aid, label))
+        if text:
+            groups.setdefault(("addr", text), set()).add((aid, label))
+
+    hits = {frozenset(ids) for _, ids in groups.items() if len(ids) >= 2}
+    if not hits:
+        return ""
+    labels = []
+    for group in hits:
+        for _, label in sorted(group):
+            if label and label not in labels:
+                labels.append(label)
+    who = "、".join(labels) if labels else "多个账号"
+    return (
+        "检测到%s使用了相同的收货手机号或收货地址。平台侧收件信息是账号实名属性，"
+        "多号共用同一收货信息会形成很强的账号关联证据，建议为每个账号使用独立收货信息。" % who
+    )
+
+
 def read_watch_cfg():
     if not _is_legacy_override() and not _active_account_id():
         return json.loads(json.dumps(wg.DEFAULT_WATCH_CFG))
@@ -643,7 +866,10 @@ def write_watch_cfg(cfg):
     with open(tmp, "w", encoding="utf-8") as f:
         json.dump(cfg, f, ensure_ascii=False, indent=2)
     os.replace(tmp, path)
+    # 监控目标变化只影响列表组装，不清理商品原始缓存（goods_raw），
+    # 否则每次「加入监控」都会让下一次点击重新全量翻页。
     _cache.pop("goods", None)
+    _cache.pop(_acct_cache_key("goods"), None)
 
 
 def watch_state():
@@ -833,6 +1059,7 @@ def build_overview():
         }),
         "account": acct,
         "address": build_address_summary(wcfg, addr_pack, cfg),
+        "address_reuse_warning": detect_cross_account_address_reuse(),
         "lottery": lottery_pack,
         "lottery_boost": boost_lottery_pack,
         "watch": {
@@ -1242,9 +1469,15 @@ def do_set_all_autobuy(value):
 
 
 def do_add_target(gid):
-    goods, _ = load_goods_map()
-    if not goods or gid not in goods:
+    # 优先复用按账号分桶的原始商品缓存，仅未命中/缺该商品时才回源一次，避免每次点击全量翻页
+    raw, err = _lookup_goods_raw(gid)
+    if err == "ratelimit":
+        return {"ok": False, "msg": "接口已限流，请稍后再试（本轮不再重试）"}
+    if err == "token":
+        return {"ok": False, "msg": "登录凭证已失效，请重新登录更新凭证"}
+    if not raw:
         return {"ok": False, "msg": "商品不存在或列表已刷新，请重试"}
+    gid_name = raw.get("name") or gid
     aid = _active_account_id()
     paths = _active_paths(aid)
     state_path = paths["watch_state"] if (_is_legacy_override() or aid) else None
@@ -1254,7 +1487,7 @@ def do_add_target(gid):
         return {"ok": False, "msg": "该商品已在监控列表中"}
     # 新加入的商品默认关闭自动购买：花积分且不可撤销，必须逐个显式开启
     wcfg.setdefault("targets", []).append(
-        {"id": gid, "name": goods[gid].get("name") or gid, "auto_buy": False})
+        {"id": gid, "name": gid_name, "auto_buy": False})
     write_watch_cfg(wcfg)
     st = wg.load_state(state_path)
     rec = st.get(gid)
@@ -1263,7 +1496,7 @@ def do_add_target(gid):
         rec["delisted_at"] = 0
         rec["delisted_notified_at"] = 0
         wg.save_state(st, state_path)
-    return {"ok": True, "msg": "已加入监控：%s" % goods[gid].get("name")}
+    return {"ok": True, "msg": "已加入监控：%s" % gid_name}
 
 
 def do_remove_target(gid):
@@ -1323,12 +1556,16 @@ def do_buy(gid):
     cfg = cfg_or_none()
     if not cfg:
         return {"ok": False, "msg": "config.json 缺失或凭证为空"}
-    goods, err = quiet_goods(cfg)
-    if err == "token":
+    # 优先复用按账号分桶的原始商品缓存，仅未命中/缺该商品时才回源一次，避免每次点击全量翻页
+    g, g_err = _lookup_goods_raw(gid, cfg)
+    if g_err == "ratelimit":
+        return {"ok": False, "msg": "接口已限流，请稍后再试（本轮不再重试）"}
+    if g_err == "token":
         return {"ok": False, "msg": "登录凭证已失效，请重新登录更新凭证"}
-    if not goods or gid not in goods:
+    if not g:
+        if g_err in ("network", "fail"):
+            return {"ok": False, "msg": "商品列表获取失败，请稍后重试"}
         return {"ok": False, "msg": "商品不存在或已下架"}
-    g = goods[gid]
     if not wg.is_in_stock(g):
         return {"ok": False, "msg": "该商品当前无货，未下单"}
 
@@ -1544,7 +1781,7 @@ def _register_windows_tasks(sign_time=None, base_dir=None, overwrite=False):
         "  }"
         "  if($targets -contains 'watch'){"
         "    $act=New-ScheduledTaskAction -Execute $pyw -Argument ('\"' + (Join-Path $repo 'watch_goods.py') + '\" --once') -WorkingDirectory $repo;"
-        "    $trg=New-ScheduledTaskTrigger -Once -At (Get-Date).AddMinutes(1) -RepetitionInterval (New-TimeSpan -Minutes 5);"
+        "    $trg=New-ScheduledTaskTrigger -Once -At (Get-Date).AddMinutes(1) -RepetitionInterval (New-TimeSpan -Minutes 1);"
         "    Register-ScheduledTask -TaskName 'CrealityGoodsWatch' -Action $act -Trigger $trg -Settings $set -Description '创想云商城库存监控' -Force | Out-Null;"
         "    $created+='CrealityGoodsWatch';"
         "  }"
@@ -1843,11 +2080,35 @@ def get_auth_status(force_check=False):
     }
 
 
-def _save_account_credentials(token, uid, label=""):
+def _existing_device_id(uid):
+    """只读获取账号已持久化的 device_id（缺失/无效/异常时返回空串，绝不生成新指纹）。
+
+    多账号模式读 accounts/<uid>/config.json；旧版单文件兼容模式读当前 config.json。
+    """
+    target = str(uid or "").strip()
+    try:
+        if _is_legacy_override():
+            path = cc.CONFIG_PATH
+            if not path or not os.path.exists(path):
+                return ""
+            with open(path, "r", encoding="utf-8") as f:
+                cfg = json.load(f)
+            if not isinstance(cfg, dict):
+                return ""
+            saved_uid = str(cfg.get("model_user_id") or "").strip()
+            if target and saved_uid and saved_uid != target:
+                return ""
+            return str(cfg.get("device_id") or "").strip()
+        return str(account_store.get_existing_device_id(target) or "").strip()
+    except Exception:
+        return ""
+
+
+def _save_account_credentials(token, uid, label="", device_id=None):
     example_path = os.path.join(BASE_DIR, "config.example.json")
     watch_example_path = os.path.join(BASE_DIR, "goods_watch.example.json")
     if _is_legacy_override():
-        auth_manager.save_credentials(token, uid, cc.CONFIG_PATH, example_path)
+        auth_manager.save_credentials(token, uid, cc.CONFIG_PATH, example_path, device_id=device_id)
         _cache.clear()
         return None
     clean_label = str(label or "").strip()
@@ -1860,21 +2121,38 @@ def _save_account_credentials(token, uid, label=""):
         activate=True,
         example_path=example_path,
         watch_example_path=watch_example_path,
+        # 透传登录校验阶段实际使用的 device_id，避免落盘时再生成新指纹（DUID 漂移）
+        device_id=device_id,
     )
     _clear_account_cache(meta["id"])
     _cache.pop("goods", None)
+    _cache.pop(_acct_cache_key("goods_raw", meta["id"]), None)
     _invalidate_lottery_grant()
     return meta
 
 
 def do_auth_start_browser(label=""):
     """启动本地浏览器窗口引导用户登录 crealitycloud.cn。"""
+    # 同一会话内按 UID 复用同一个 device_id：校验与落盘使用完全一致的设备指纹
+    session_device_ids = {}
+
+    def _session_device_id(uid):
+        dev_id = (
+            session_device_ids.get(uid)
+            or _existing_device_id(uid)
+            or str(uuid.uuid4())
+        )
+        session_device_ids[uid] = dev_id
+        return dev_id
 
     def verify_fn(token, uid):
-        return auth_manager.verify_credentials(token, uid, quiet_call)
+        return auth_manager.verify_credentials(
+            token, uid, quiet_call, device_id=_session_device_id(uid))
 
     def on_success(token, uid):
-        _save_account_credentials(token, uid, label=label)
+        _save_account_credentials(
+            token, uid, label=label,
+            device_id=session_device_ids.get(uid) or _session_device_id(uid))
         try:
             maybe_auto_setup_tasks()
         except Exception:
@@ -1894,12 +2172,14 @@ def do_auth_manual_login(raw_cookie="", model_token="", model_user_id="", label=
     token, uid, err = auth_manager.parse_credentials(raw_cookie, model_token, model_user_id)
     if err:
         return {"ok": False, "msg": err}
-    res = auth_manager.verify_credentials(token, uid, quiet_call)
+    # 先取该账号已持久化的 device_id（没有才新生成），校验与落盘全程复用同一个指纹
+    dev_id = _existing_device_id(uid) or str(uuid.uuid4())
+    res = auth_manager.verify_credentials(token, uid, quiet_call, device_id=dev_id)
     if not res.get("ok"):
         return {"ok": False, "msg": res.get("msg") or "凭证验证失败", "kind": res.get("kind")}
     auth_manager.login_manager.cancel()
     try:
-        meta = _save_account_credentials(token, uid, label=label)
+        meta = _save_account_credentials(token, uid, label=label, device_id=dev_id)
     except account_store.AccountLimitError as exc:
         return {"ok": False, "code": "account_limit", "msg": str(exc)}
     except account_store.AccountStoreError as exc:
@@ -1953,6 +2233,17 @@ def do_auth_logout(remove_tasks=False):
     }
 
 
+def do_refresh_cache():
+    """手动刷新面板缓存，带 REFRESH_COOLDOWN_SECONDS 节流（节流时不清空缓存）。"""
+    global _last_refresh_at
+    now_ts = time.time()
+    if now_ts - _last_refresh_at < REFRESH_COOLDOWN_SECONDS:
+        return {"ok": True, "msg": "刷新过于频繁，请稍后再试", "throttled": True}
+    _last_refresh_at = now_ts
+    _cache.clear()
+    return {"ok": True, "msg": "已刷新"}
+
+
 def do_shutdown():
     """停掉面板进程（pythonw 启动后没有控制台可关，只能从页面停）"""
     auth_manager.login_manager.cancel()
@@ -2001,6 +2292,9 @@ _ACCOUNT_SCOPED_ACTIONS = {
     "buy_goods", "set_buy_address", "refresh_addresses",
 }
 
+# 高敏写动作：下单、加入监控、签到、刷新缓存均串行执行，避免并发/连点叠加出副作用
+_ACTION_LOCKED_ACTIONS = {"buy_goods", "add_target", "signin", "refresh"}
+
 
 def _account_mismatch_error(payload):
     if _is_legacy_override():
@@ -2038,6 +2332,8 @@ class Handler(BaseHTTPRequestHandler):
 
     def do_GET(self):
         path = urlparse(self.path).path
+        if path.startswith("/api/"):
+            mark_ui_activity()
         if path in ("/", "/index.html"):
             fp = os.path.join(UI_DIR, "index.html")
             if not os.path.exists(fp):
@@ -2076,6 +2372,7 @@ class Handler(BaseHTTPRequestHandler):
         return self._send(404, "Not Found", "text/plain; charset=utf-8")
 
     def do_POST(self):
+        mark_ui_activity()
         path = urlparse(self.path).path
         if path != "/api/action":
             return self._send(404, "Not Found", "text/plain; charset=utf-8")
@@ -2100,6 +2397,13 @@ class Handler(BaseHTTPRequestHandler):
             mismatch = _account_mismatch_error(payload)
             if mismatch:
                 return self._json(mismatch)
+        if action in _ACTION_LOCKED_ACTIONS:
+            # 高敏写动作串行执行：避免连点/并发请求叠加出多笔下单或重复刷新
+            with _action_lock:
+                return self._dispatch_action(action, payload)
+        return self._dispatch_action(action, payload)
+
+    def _dispatch_action(self, action, payload):
         try:
             if action == "account_switch":
                 return self._json(do_account_switch(payload.get("account_id", "")))
@@ -2178,18 +2482,21 @@ class Handler(BaseHTTPRequestHandler):
             if action == "refresh_addresses":
                 return self._json(do_refresh_addresses())
             if action == "refresh":
-                _cache.clear()
-                return self._json({"ok": True, "msg": "已刷新"})
+                return self._json(do_refresh_cache())
             return self._json({"ok": False, "msg": "未知操作：%s" % action}, 400)
         except Exception as e:
             return self._json({"ok": False, "msg": "执行异常：%s" % e}, 500)
 
 
 def prewarm():
-    """后台预热，避免首屏等待网络请求；仅预热当前激活账号，绝不静默轮询其他账号。"""
+    """后台预热，避免首屏等待网络请求；仅预热当前激活账号，绝不静默轮询其他账号。
+
+    面板无任何 API 交互超过 PREWARM_IDLE_SECONDS 后自动暂停预热，
+    避免用户离开后仍在无人值守地周期性打上游接口。
+    """
     while True:
         try:
-            if cfg_or_none() is not None:
+            if should_run_prewarm() and cfg_or_none() is not None:
                 with _lock:
                     build_overview()
         except Exception:
