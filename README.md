@@ -17,7 +17,18 @@
 
 </div>
 
-> ⭐ **如果这个项目帮到了你，欢迎点一下右上角的 Star！这对我非常重要**，也是我持续维护和更新的最大动力。
+> [!WARNING]
+> **使用前必读：[合规与风险说明](docs/合规与风险说明.md)**
+>
+> 本项目**非官方工具**，通过调用创想云网页端接口实现自动化。使用它意味着你接受：
+> **账号可能被限流或封禁（不可逆）**、**积分与抽奖消耗后无法追回**、**接口随时可能失效**。
+> 项目未对平台用户协议做条款级核查，**是否合规需你自行判断**。不认同请勿使用。
+
+> [!IMPORTANT]
+> **默认安全姿态**：自动兑换（`auto_buy`）在所有模板与新增商品中**默认关闭**。开启前请确认你清楚将消耗多少积分。
+> 本项目**不提供**多账号管理、代理池/IP 轮换、验证码绕过、接口签名破解或托管服务，也不接受相关 PR。
+
+> ⭐ **如果这个项目帮到了你，欢迎点一下右上角的 Star！** 也是我持续维护和更新的最大动力。
 
 ---
 
@@ -183,7 +194,7 @@ Register-ScheduledTask -TaskName "CrealityGoodsWatch" -Action $WatchAction -Trig
 
 请严格按以下顺序执行：
 1. 检查当前环境的 Python 运行时（优先使用目录内 runtime\python.exe，否则检查系统 Python 3.8+）以及本机是否安装 Microsoft Edge 或 Chrome；本项目纯标准库实现，不要创建多余第三方依赖安装命令。
-2. 运行全部 9 个本地桩回归测试确认代码健康：
+2. 运行全部 10 个本地桩回归测试确认代码健康：
    - python -B tests/test_auth_flow.py
    - python -B tests/test_backoff_jitter.py
    - python -B tests/test_buy_address.py
@@ -203,7 +214,7 @@ Register-ScheduledTask -TaskName "CrealityGoodsWatch" -Action $WatchAction -Trig
 
 ```text
 请帮我在当前 Linux/macOS 环境部署 Creality Cloud Automation：
-1. 检查 python3 >= 3.8 并逐一运行 tests/ 下全部 9 个回归测试（tests/test_*.py）。
+1. 检查 python3 >= 3.8 并逐一运行 tests/ 下全部 10 个回归测试（tests/test_*.py）。
 2. 初始化 goods_watch.json（保持 auto_buy=false），不要暴露 127.0.0.1:8765 以外的监听地址。
 3. 帮我生成并核对 crontab 条目：每天 08:30 运行 creality_checkin.py，每 5 分钟运行 watch_goods.py --once。
 4. 启动 python3 ui_server.py --no-open，并提示我在需要配置凭证时访问本地面板通过“手动粘贴凭证”验证登录。
@@ -230,7 +241,7 @@ creality-cloud-automation/
 ├── docs/
 │   ├── assets/                   # 脱敏界面截图、demo.gif 与 Social Preview 封面图
 │   └── 项目树.md                  # 维护文件清单
-├── tests/                        # 9 个纯标准库本地桩回归测试
+├── tests/                        # 10 个纯标准库本地桩回归测试
 ├── start_ui.bat                  # Windows 启动 Web 控制台入口（自动识别 runtime/venv）
 ├── signin.bat                    # Windows 单次签到入口
 ├── start_watch.bat               # Windows 静默启动监控入口
@@ -242,7 +253,7 @@ creality-cloud-automation/
 
 ## 回归测试
 
-`tests/` 目录包含 9 个纯标准库回归测试（所有外部接口与浏览器调试连接均为本地桩替换，**不会发起真实网络请求、不会消耗抽奖次数、不会修改仓库根配置**）：
+`tests/` 目录包含 10 个纯标准库回归测试（所有外部接口与浏览器调试连接均为本地桩替换，**不会发起真实网络请求、不会消耗抽奖次数、不会修改仓库根配置**）：
 
 ```bash
 python -B tests/test_auth_flow.py
@@ -265,14 +276,37 @@ python -B tests/test_target_autobuy.py
 3. **关于 PowerShell 调用与 Windows 计划任务**：`watch_goods.py` 与 `ui_server.py` 在 Windows 下仅使用预置脚本调用 `powershell.exe -ExecutionPolicy Bypass`（且通过 `CREATE_NO_WINDOW` 避免闪出控制台黑框），用于弹出系统 Toast / 置顶浮窗通知，以及在首次登录自动初始化或用户主动点击创建/修改/一键清除时管理当前用户级计划任务（`CrealityDailySignin` / `CrealityGoodsWatch`）；若本机已存在指向其他目录的同名任务，绝不会静默覆盖。
 4. **关于便携版安全校验**：Windows 免安装便携版由 [`.github/workflows/release-portable.yml`](.github/workflows/release-portable.yml) 在 GitHub 官方 CI 上直接拉取 Python 官方 Embeddable Package 与本仓库源码构建，所有测试通过后生成产物与 `SHA256SUMS.txt`，构建过程完全透明可审计。
 5. **关于 `start_ui.bat` 端口清理**：启动前仅检查并清理占用本机 `8765` 端口且进程名包含 `python` 的残留进程，避免误杀其他服务。
+6. **关于 CDP 调试端口的窗口期风险**：引导登录时程序会以 `--remote-debugging-port` 启动一个**临时隔离**的浏览器实例（独立 `--user-data-dir`，退出即清理）。在该实例存活的这段时间内，调试端口对**本机任意进程**开放——这是本机横向风险的现实来源。请勿在不受信任的多用户环境中使用登录引导，登录完成后程序会自动关闭该窗口。
+7. **关于凭证存储**：`config.json` 中的 `model_token` 以**明文**保存，项目未做加密，也无到期提醒。请勿将该目录同步至网盘、纳入 Git 或共享给他人。若怀疑泄露，请立即在创想云官网重新登录以使旧凭证失效。
+8. **关于日志内容**：`signin.log` / `watch.log` 会记录接口返回的业务数据（签到奖励、商品信息等）。提交 Issue 或寻求 AI 助手协助排查时，**请先手动脱敏**，不要整份日志外发。
 
 ---
 
 ## 免责声明
 
-- 本项目为个人开源工具，与 **Creality / 创想三维 / 创想云** 官方无任何关联。
-- 仅用于个人学习、自动化流程研究与自用效率辅助；使用前请自行评估目标平台用户协议及相关合规风险。
-- 积分抽奖与商城兑换下单属于**不可撤销操作**，开启自动下单前请务必核对监控目标、积分/云币余额与收货地址设置，使用本项目造成的任何后果由使用者自行承担。
+> **完整版请阅读 [合规与风险说明](docs/合规与风险说明.md)。以下为摘要。**
+
+- 本项目与 **Creality / 创想三维 / 创想云** 官方**无任何关联**，非官方发布、未经授权、未获背书。
+- 本项目通过调用平台网页端接口实现自动化。这些接口并非为第三方程序设计，**随时可能变更或失效**。
+- **本项目未对平台用户协议做条款级核查，无法提供任何合规性结论。** 是否违反平台规则需你自行判断。
+- **账号处置风险**：使用自动化工具可能导致限流、功能受限或封禁，**该结果不可逆**，且申诉结果不由你决定。
+- **资产损失风险**：积分抽奖与商城兑换属于**不可撤销操作**，消耗后无法追回。开启自动下单前请务必核对监控目标、积分余额与收货地址。
+- 本项目以 MIT 协议按"现状"提供，不附带任何担保。**使用产生的一切后果由使用者自行承担**，作者与贡献者不承担责任。
+
+**如果你无法接受上述任何一条，请不要使用本项目。**
+
+## 项目边界
+
+本项目**不提供**、也**不接受相关 PR**：
+
+- ❌ 多账号批量管理 / 账号池 / 批量登录
+- ❌ 代理池、IP 轮换等规避平台限流的设施
+- ❌ 验证码识别或绕过
+- ❌ 接口签名逆向破解
+- ❌ 对外托管服务（SaaS / 代挂）
+- ❌ 积分、奖品或账号的买卖与代抢
+
+详见 [合规与风险说明](docs/合规与风险说明.md) 第四节。
 
 ## License
 

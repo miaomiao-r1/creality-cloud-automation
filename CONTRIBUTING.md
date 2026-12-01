@@ -11,6 +11,13 @@
 3. **批处理文件保持 CRLF 换行**：
    - Windows `cmd.exe` 按字节偏移解析 `.bat` 脚本，LF-only 换行会导致多行逻辑截断失败。
    - 仓库已通过 `.gitattributes` 锁定 `*.bat text eol=crlf`，修改 `.bat` 文件后请确认仍为 CRLF 换行。
+4. **遵守能力边界**：本项目不提供、也不合并涉及以下能力的贡献——多账号批量管理、代理池/IP 轮换、验证码识别或绕过、接口签名逆向破解、对外托管服务、积分/奖品/账号买卖与代抢。详见 [合规与风险说明](docs/合规与风险说明.md) 第四节。
+5. **写操作不得盲目重试**：新增对外部接口的调用时，**结果不确定的写操作（下单、抽奖、助力、兑换）不得自动重试**，必须先回查状态再决定。这是本项目既有的安全约定，见 `lottery.py` 与 `boost.py` 的模块说明。
+
+## 提交前必读
+
+- 首次贡献请先阅读 [合规与风险说明](docs/合规与风险说明.md) 与 [社区行为准则](CODE_OF_CONDUCT.md)。
+- 安全相关问题（凭证泄露、同源校验绕过等）请走 [GitHub Security Advisories](https://github.com/miaomiao-r1/creality-cloud-automation/security/advisories/new)，**不要开公开 Issue**。
 
 ## 运行回归测试
 
@@ -19,8 +26,13 @@
 ```bash
 python -B tests/test_auth_flow.py
 python -B tests/test_backoff_jitter.py
+python -B tests/test_boost.py
 python -B tests/test_buy_address.py
+python -B tests/test_delisted_watch.py
 python -B tests/test_lottery_batch.py
+python -B tests/test_notify_no_window.py
+python -B tests/test_notify_toggle.py
+python -B tests/test_scheduled_tasks.py
 python -B tests/test_target_autobuy.py
 ```
 

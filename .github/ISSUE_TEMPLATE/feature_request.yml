@@ -1,0 +1,51 @@
+name: 功能建议
+description: 提出一个新功能或改进想法
+title: "[Feature] "
+labels: ["enhancement"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        提出建议前，请先确认它**不落在项目明确拒绝的范围**内：
+        多账号管理、代理池/IP 轮换、验证码绕过、接口签名破解、托管服务、代挂/倒卖。
+        详见 [合规与风险说明](../blob/main/docs/合规与风险说明.md)。
+  - type: checkboxes
+    id: boundary
+    attributes:
+      label: 边界确认
+      options:
+        - label: 我的建议不涉及多账号、代理池、验证码绕过或托管服务
+          required: true
+  - type: textarea
+    id: problem
+    attributes:
+      label: 你想解决什么问题
+      description: 请描述场景与痛点，而不是直接给方案
+    validations:
+      required: true
+  - type: textarea
+    id: proposal
+    attributes:
+      label: 你设想的方案
+    validations:
+      required: false
+  - type: dropdown
+    id: scope
+    attributes:
+      label: 影响范围
+      multiple: true
+      options:
+        - 签到
+        - 库存监控
+        - 抽奖 / 助力券
+        - Web 控制台
+        - 文档
+        - 测试
+    validations:
+      required: true
+  - type: checkboxes
+    id: contribute
+    attributes:
+      label: 是否愿意提交 PR
+      options:
+        - label: 我愿意自己实现并提交 PR

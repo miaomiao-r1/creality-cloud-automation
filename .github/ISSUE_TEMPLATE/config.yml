@@ -1,0 +1,8 @@
+blank_issues_enabled: false
+contact_links:
+  - name: 安全漏洞（请勿公开）
+    url: https://github.com/miaomiao-r1/creality-cloud-automation/security/advisories/new
+    about: 涉及凭证泄露、同源校验绕过等安全问题，请通过私密渠道报告，不要开公开 Issue。
+  - name: 使用问题与风险说明
+    url: https://github.com/miaomiao-r1/creality-cloud-automation/blob/main/docs/合规与风险说明.md
+    about: 使用前请先阅读合规与风险说明。
