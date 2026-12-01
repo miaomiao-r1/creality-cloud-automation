@@ -120,6 +120,21 @@ check("网络异常立即停批", not result["ok"] and result["error_kind"] == "
 check("网络异常不自动重试", len(draw_calls(api)) == 2 and result["completed"] == 1)
 check("提示核对可能已产生的结果", "未自动重试" in result["error"])
 
+# 上游限流（HTTP 429）：优先于普通错误码判定，立即熔断且绝不自动重试
+api = FakeApi(draws=[
+    win(),
+    {"code": -1, "http_status": 429, "rate_limited": True, "msg": "HTTP 429"},
+    win(),
+], times=[3, 2])
+result = lg.run_batch({}, api, 3, sleep=lambda _: None)
+check("限流时立即停批", not result["ok"] and result["error_kind"] == "ratelimit")
+check("限流不自动重试", len(draw_calls(api)) == 2 and result["completed"] == 1)
+check("限流提示 HTTP 429 与稍后再试", "HTTP 429" in result["error"] and "稍后再试" in result["error"])
+# 仅带 http_status=429（无 rate_limited 标记）同样熔断
+api = FakeApi(draws=[{"code": 0, "http_status": 429, "msg": "HTTP 429"}], times=[1, 1])
+result = lg.run_batch({}, api, 1, sleep=lambda _: None)
+check("仅 http_status=429 也熔断", result["error_kind"] == "ratelimit" and len(draw_calls(api)) == 1)
+
 # 用户停止：当前次结束后，不再发起下一次
 api = FakeApi(draws=[win(), win(), win()], times=[3, 2])
 result = lg.run_batch({}, api, 3, should_stop=lambda: len(draw_calls(api)) >= 1, sleep=lambda _: None)
@@ -160,7 +175,14 @@ def fake_rand(lo, hi):
 check("拟人模式调用随机区间", lg.compute_draw_interval("human", rand=fake_rand) == 6.4 and rand_calls == [(5.0, 9.0)])
 check("拟人模式对极端随机值进行钳位", lg.compute_draw_interval("human", rand=lambda a, b: 1.0) == 5.0 and lg.compute_draw_interval("human", rand=lambda a, b: 99.0) == 9.0)
 rand_calls.clear()
-check("极速模式固定 0.8s 且不调用随机", lg.compute_draw_interval("fast", rand=fake_rand) == 0.8 and not rand_calls)
+fast_rand_calls = []
+def fake_fast_rand(lo, hi):
+    fast_rand_calls.append((lo, hi))
+    return 1.1
+
+check("极速模式调用 (0.8, 1.4) 随机区间", lg.compute_draw_interval("fast", rand=fake_fast_rand) == 1.1 and fast_rand_calls == [(0.8, 1.4)])
+check("极速模式对极端随机值进行钳位", lg.compute_draw_interval("fast", rand=lambda a, b: 0.1) == 0.8 and lg.compute_draw_interval("fast", rand=lambda a, b: 99.0) == 1.4)
+check("极速模式不再恒定 0.8s", lg.FAST_INTERVAL_MIN == 0.8 and lg.FAST_INTERVAL_MAX == 1.4 and lg.FAST_INTERVAL_SECONDS == 0.8)
 
 human_sleeps = []
 api = FakeApi(draws=[win(), no_win(), win()], times=[3, 0])
@@ -170,9 +192,9 @@ check("拟人批量按随机间隔切片睡眠", abs(sum(human_sleeps) - 14.4) <
 
 fast_sleeps = []
 api = FakeApi(draws=[win(), no_win(), win()], times=[3, 0])
-result = lg.run_batch({}, api, 3, sleep=fast_sleeps.append, speed_mode="fast")
+result = lg.run_batch({}, api, 3, sleep=fast_sleeps.append, speed_mode="fast", rand=lambda a, b: 1.0)
 check("极速批量返回速度模式", result["ok"] and result["speed_mode"] == "fast" and len(draw_calls(api)) == 3)
-check("极速批量总睡眠为 1.6s", abs(sum(fast_sleeps) - 1.6) < 1e-6)
+check("极速批量 3 连抽总睡眠为 2.0s", abs(sum(fast_sleeps) - 2.0) < 1e-6)
 
 interrupt_sleeps = []
 def stop_after_two_slices():
