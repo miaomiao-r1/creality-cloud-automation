@@ -11,6 +11,7 @@
 仅监听 127.0.0.1，不对局域网暴露。凭证仍由 config.json 读取，页面不返回任何 token。
 """
 
+import concurrent.futures
 import json
 import os
 import re
@@ -52,6 +53,7 @@ DEFAULT_SIGN_TIME = "08:30"
 DEFAULT_WATCH_INTERVAL_MIN = 5
 
 _lock = threading.Lock()
+_cache_lock = threading.Lock()
 _cache = {}          # key -> (ts, value)
 CACHE_TTL = 300   # 面板数据缓存 TTL：降低对服务端的请求频率（页面"刷新"按钮会强制清缓存）
 _task_notice = None
@@ -125,14 +127,15 @@ def _acct_cache_key(name, aid=None):
 
 
 def _clear_account_cache(aid=None):
-    if aid:
-        prefix = "%s:" % aid
-        for key in list(_cache.keys()):
-            if key.startswith(prefix):
+    with _cache_lock:
+        if aid:
+            prefix = "%s:" % aid
+            for key in list(_cache.keys()):
+                if key.startswith(prefix):
+                    _cache.pop(key, None)
+        else:
+            for key in ("sign", "account", "lottery", "lottery_boost", "boost_coupons", "addresses"):
                 _cache.pop(key, None)
-    else:
-        for key in ("sign", "account", "lottery", "lottery_boost", "boost_coupons", "addresses"):
-            _cache.pop(key, None)
 
 
 def cfg_or_none():
@@ -228,12 +231,14 @@ def quiet_goods(cfg):
 
 def cached(key, ttl, loader):
     """带 TTL 的单值缓存；loader 异常时返回旧值"""
-    hit = _cache.get(key)
+    with _cache_lock:
+        hit = _cache.get(key)
     if hit and time.time() - hit[0] < ttl:
         return hit[1]
     try:
         val = loader()
-        _cache[key] = (time.time(), val)
+        with _cache_lock:
+            _cache[key] = (time.time(), val)
         return val
     except Exception as e:
         if hit:
@@ -536,8 +541,9 @@ def boost_coupons_cached():
 def clear_lottery_cache(source=None, aid=None):
     """清除抽奖缓存；source 为空时同时清除签到与助力两类。"""
     keys = [LOTTERY_CACHE_KEYS[source]] if source else list(LOTTERY_CACHE_KEYS.values())
-    for key in keys:
-        _cache.pop(_acct_cache_key(key, aid), None)
+    with _cache_lock:
+        for key in keys:
+            _cache.pop(_acct_cache_key(key, aid), None)
 
 
 def official_address_url(cfg=None):
@@ -767,16 +773,26 @@ def build_overview():
     cfg = cfg_or_none()
     wcfg = read_watch_cfg()
     wstate = watch_state()
-    tasks = get_tasks()
-    goods_pack = goods_cached()
-    sign = sign_cached()
-    acct = account_cached()
-    lottery_pack = lottery_cached()
-    boost_lottery_pack = dict(
-        boost_lottery_cached(),
-        coupons=boost_coupons_cached(),
-    )
-    addr_pack = addresses_cached()
+    with concurrent.futures.ThreadPoolExecutor(max_workers=6) as pool:
+        f_tasks = pool.submit(get_tasks)
+        f_goods = pool.submit(goods_cached)
+        f_sign = pool.submit(sign_cached)
+        f_acct = pool.submit(account_cached)
+        f_lot = pool.submit(lottery_cached)
+        f_boost_lot = pool.submit(boost_lottery_cached)
+        f_boost_coupons = pool.submit(boost_coupons_cached)
+        f_addr = pool.submit(addresses_cached)
+
+        tasks = f_tasks.result()
+        goods_pack = f_goods.result()
+        sign = f_sign.result()
+        acct = f_acct.result()
+        lottery_pack = f_lot.result()
+        boost_lottery_pack = dict(
+            f_boost_lot.result(),
+            coupons=f_boost_coupons.result(),
+        )
+        addr_pack = f_addr.result()
     items = goods_pack.get("items") or []
     targets = build_targets(wcfg, items, goods_err=goods_pack.get("err"))
 
