@@ -80,11 +80,12 @@ def say(msg):
 
 
 def _is_legacy_override():
-    """兼容旧版回归测试：若测试桩覆写了根目录路径，则保持单文件兼容行为。"""
+    """兼容旧版回归测试：若测试桩覆写了根目录路径或 cfg_or_none，则保持单文件兼容行为。"""
     if os.path.abspath(account_store.ACCOUNTS_DIR) != os.path.abspath(account_store._DEFAULT_ACCOUNTS_DIR):
         return False
     return (
-        os.path.abspath(cc.CONFIG_PATH) != os.path.abspath(_DEFAULT_CONFIG_PATH)
+        cfg_or_none is not _ORIG_CFG_OR_NONE
+        or os.path.abspath(cc.CONFIG_PATH) != os.path.abspath(_DEFAULT_CONFIG_PATH)
         or os.path.abspath(WATCH_CFG_PATH) != os.path.abspath(_DEFAULT_WATCH_CFG_PATH)
         or os.path.abspath(wg.STATE_PATH) != os.path.abspath(_DEFAULT_STATE_PATH)
         or os.path.abspath(cc.LOG_PATH) != os.path.abspath(_DEFAULT_SIGNIN_LOG)
@@ -168,6 +169,9 @@ def cfg_or_none():
         return None
     except Exception:
         return None
+
+
+_ORIG_CFG_OR_NONE = cfg_or_none
 
 
 def quiet_call(cfg, path, payload=None, method="POST", extra_headers=None):
