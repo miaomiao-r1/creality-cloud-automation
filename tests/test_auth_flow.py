@@ -349,6 +349,55 @@ try:
     check("手动登录成功、状态变为 authenticated=True 且响应不含 token",
           r_manual["ok"] and st_after["authenticated"] and "manual_tok_xyz" not in json.dumps(st_after))
 
+    # 7b. 登录链路消除 DUID 漂移：verify_credentials 复用传入 device_id，
+    #     do_auth_manual_login 的校验阶段与落盘 config.json 使用完全一致的 device_id
+    duid_probe = {}
+
+    def capture_quiet_call(cfg, path, payload=None, method="POST", extra_headers=None):
+        if path == cc.API_CHECK:
+            duid_probe["device_id"] = cfg.get("device_id")
+            duid_probe["header_duid"] = cc.build_headers(cfg, method="POST", path=path)["__CXY_DUID_"]
+        return {"code": 0, "result": {"hasDid": False}}
+
+    us.quiet_call = capture_quiet_call
+    res_verified = am.verify_credentials("tok_dev_pin", "uid_dev_pin", capture_quiet_call,
+                                         device_id="fixed-dev")
+    check("verify_credentials 复用传入 device_id 并以其发送 __CXY_DUID_",
+          res_verified.get("ok") is True
+          and duid_probe.get("device_id") == "fixed-dev"
+          and duid_probe.get("header_duid") == "fixed-dev")
+
+    manual_cfg_path = os.path.join(_tmp, "manual_duid_cfg.json")
+    cc.CONFIG_PATH = manual_cfg_path
+    us._cache.clear()
+    duid_probe.clear()
+    r_duid = us.do_auth_manual_login(model_token="tok_manual_dev", model_user_id="uid_manual_dev")
+    with open(manual_cfg_path, "r", encoding="utf-8") as f:
+        saved_manual = json.load(f)
+    saved_dev_id = saved_manual.get("device_id")
+    check("do_auth_manual_login 校验阶段与落盘 config.json 的 device_id 完全一致（无 DUID 漂移）",
+          r_duid.get("ok") is True
+          and bool(duid_probe.get("device_id"))
+          and duid_probe.get("header_duid") == duid_probe.get("device_id")
+          and saved_dev_id == duid_probe.get("device_id")
+          and saved_manual.get("model_user_id") == "uid_manual_dev")
+
+    # 已有持久化 device_id 的账号重复登录：必须沿用旧指纹而不是重新随机
+    prior_dev = saved_dev_id
+    duid_probe.clear()
+    us._cache.clear()
+    us.do_auth_manual_login(model_token="tok_manual_dev2", model_user_id="uid_manual_dev")
+    with open(manual_cfg_path, "r", encoding="utf-8") as f:
+        after_relogin = json.load(f)
+    check("已有 device_id 的账号重新登录时沿用原持久化指纹",
+          duid_probe.get("device_id") == prior_dev
+          and after_relogin.get("device_id") == prior_dev
+          and after_relogin.get("model_token") == "tok_manual_dev2")
+
+    # 还原 config 路径与桩，避免影响后续退出登录清理断言
+    cc.CONFIG_PATH = ui_cfg_path
+    us.quiet_call = fake_quiet_call
+
     mock_mode["mode"] = "expired"
     st_expired = us.get_auth_status(force_check=True)
     check("凭证失效时返回 authenticated=False 且 reason=expired",

@@ -177,6 +177,12 @@ try:
     check("通过环境变量传参且默认签到时间 08:30",
           len(reg_calls) == 1 and reg_calls[0][2].get("CC_SIGN_TIME") == "08:30"
           and reg_calls[0][2].get("CC_REPO") == os.path.abspath(us.BASE_DIR))
+    watch_repeat_ps = [c[0] for c in reg_calls
+                       if "Register-ScheduledTask -TaskName 'CrealityGoodsWatch'" in c[0]]
+    check("CrealityGoodsWatch 触发器按 1 分钟重复唤起（-Minutes 1，配合内部 _next_check 抖动）",
+          len(watch_repeat_ps) == 1
+          and "-RepetitionInterval (New-TimeSpan -Minutes 1)" in watch_repeat_ps[0]
+          and "-Minutes 5" not in watch_repeat_ps[0])
     check("自动创建后生成 auto_created 顶部告知信息",
           isinstance(notice, dict) and notice.get("kind") == "auto_created"
           and "一键清除" in notice.get("msg", ""))
