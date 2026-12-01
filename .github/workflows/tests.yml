@@ -31,7 +31,7 @@ jobs:
       - name: Syntax check
         shell: bash
         run: |
-          python -B -m py_compile auth_manager.py boost.py creality_checkin.py lottery.py watch_goods.py ui_server.py
+          python -B -m py_compile account_store.py auth_manager.py boost.py creality_checkin.py lottery.py watch_goods.py ui_server.py
 
       - name: Run regression tests
         shell: bash
@@ -62,6 +62,10 @@ jobs:
               fail=1
             fi
           done
+          if echo "$tracked" | grep -qE '^accounts/'; then
+            echo "::error::多账号运行时目录 accounts/ 被纳入版本控制"
+            fail=1
+          fi
           if echo "$tracked" | grep -qE '\.log$'; then
             echo "::error::日志文件被纳入版本控制"
             fail=1

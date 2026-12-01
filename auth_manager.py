@@ -802,7 +802,11 @@ class BrowserLoginManager:
                         return
 
                     if ok_flag:
-                        on_success(token, uid)
+                        try:
+                            on_success(token, uid)
+                        except Exception as exc:
+                            self._set_state("failed", str(exc) or "保存登录凭证失败")
+                            return
                         self._set_state("succeeded", "登录成功！正在自动进入主控制界面…", uid_masked=mask_uid(uid))
                         return
 

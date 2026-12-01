@@ -26,7 +26,7 @@
 
 > [!IMPORTANT]
 > **默认安全姿态**：自动兑换（`auto_buy`）在所有模板与新增商品中**默认关闭**。开启前请确认你清楚将消耗多少积分。
-> 本项目**不提供**多账号管理、代理池/IP 轮换、验证码绕过、接口签名破解或托管服务，也不接受相关 PR。
+> 本项目支持最多 **5 个个人/家庭账号本地隔离管理**（单面板单视图切换 + 错峰签到 + 单通道共享商品监控）；**不提供**大规模账号池/轮换、跨账号并发抽奖/助力、代理池/IP 轮换、验证码绕过、接口签名破解或托管服务，也不接受相关 PR。
 
 > ⭐ **如果这个项目帮到了你，欢迎点一下右上角的 Star！** 也是我持续维护和更新的最大动力。
 
@@ -70,9 +70,9 @@
 
 ### 核心能力
 
-- 🔐 **首次打开引导登录，自动跳转主 UI**：无需手动翻找 Cookie，直接点击按钮打开独立 Edge / Chrome 登录窗口完成创想云登录（手机号 / 密码 / 微信扫码均可），程序自动识别校验并写入本地 `config.json`，随后自动跳转到主控制台（同时保留手动粘贴 `document.cookie` 作为备用方式）。
-- 📅 **每日自动签到防断签**（[`creality_checkin.py`](creality_checkin.py)）：自动查询当日签到状态并执行签到，支持随机延迟启动、开机网络未就绪重试与凭证失效检测，可在控制台直接修改计划任务定时时间。
-- 📡 **商品补货与下架雷达**（[`watch_goods.py`](watch_goods.py)）：轮询目标商品库存，支持 ±30% 随机抖动间隔、夜间降频窗口与连续失败指数退避；支持 **商品官方下架监测**（记录首次监测时间并在界面醒目提示）、**系统通知总开关**（一键开启/关闭桌面通知）以及 **Windows 无黑色终端窗口的 Toast + 置顶浮窗静默提醒**。
+- 🔐 **首次打开引导登录与多账号隔离管理**（[`account_store.py`](account_store.py) + [`auth_manager.py`](auth_manager.py)）：无需手动翻找 Cookie，直接点击按钮打开独立 Edge / Chrome 登录窗口完成创想云登录，自动识别校验并保存至隔离目录 `accounts/<uid>/`（最多支持 5 个个人/家庭账号，各账号独立 `device_id`、监控目标、收货地址与日志）；面板同一时刻只展示并操作当前选中账号，支持顶部一键切换与防串号校验。
+- 📅 **多账号错峰每日自动签到**（[`creality_checkin.py`](creality_checkin.py)）：每日随机打乱启用签到的账号顺序，账号间随机错峰 3–12 分钟依次签到，单号凭证失效不阻塞其余账号；支持 `--account <uid>` 单号调试与面板修改计划任务时间。
+- 📡 **单通道共享商品雷达**（[`watch_goods.py`](watch_goods.py)）：无论添加几个账号，每轮仅使用**一个主监控通道账号**拉取一次商品目录（1x 请求频率，主通道失效时自动故障转移），汇总后按账号隔离判定下架/到货、发送带账号备注的通知，并支持按项独立开启自动购买（多号重叠开启时错峰 3–8 秒依次下单）。
 - 📦 **收货地址预览与按项自动兑换**（[`watch_goods.py`](watch_goods.py) + [`ui_server.py`](ui_server.py)）：控制台直观展示当前使用的收货地址，支持在已同步地址间快速切换（或默认跟随官网设置）与一键直达官网地址管理页；支持按商品单独启停自动兑换（默认全部关闭），自带每日尝试上限、冷却保护与成功后自动停买机制。
 - 🎟️ **安全批量抽奖**（[`lottery.py`](lottery.py)）：按「**奖池 / 本次结果 / 历史获得奖品**」标签页清晰查看活动信息与中奖记录；默认采用拟人随机间隔（5–9 秒，覆盖前端动画时长），可选「去除动画时长（更快）」（0.8 秒/次）并在启动前弹出风险提示；单次最多 100 次，支持随时停止、异常即停不盲目重试。
 - 🖥️ **零依赖本地深色 Web 控制台**（[`ui_server.py`](ui_server.py) + [`ui/index.html`](ui/index.html)）：纯 Python 标准库提供 `http://127.0.0.1:8765` 本地可视化面板，提供 Windows 免安装便携版（内置官方 Python Embeddable 运行时），普通用户解压双击即可使用。
@@ -122,10 +122,12 @@
 
 ### 关键本地配置文件（均已加入 `.gitignore`）
 
-| 文件 | 来源模板 | 说明 |
+| 文件 / 目录 | 来源模板 | 说明 |
 | --- | --- | --- |
-| `config.json` | [`config.example.json`](config.example.json) | 存放 `model_token`、`model_user_id`、`device_id`、`random_delay_minutes`。通过 Web UI 登录会自动生成，也可手动复制模板填写。 |
-| `goods_watch.json` | [`goods_watch.example.json`](goods_watch.example.json) | 存放监控目标 `targets`、通知开关 `notify_enabled`、轮询/夜间降频策略与 `address_id`。首次启动 UI 或监控脚本时自动初始化为安全默认值。 |
+| `accounts/registry.json` | 自动生成 | 隔离账号索引、备注、当前激活视图、主监控通道与各账号签到/监控开关（**绝不存 `model_token`**）。 |
+| `accounts/<uid>/config.json` | [`config.example.json`](config.example.json) | 对应账号独立的 `model_token`、`model_user_id`、独立 `device_id`、`random_delay_minutes`。旧版根目录 `config.json` 首次启动时会自动迁移并清理重复明文。 |
+| `accounts/<uid>/goods_watch.json` | [`goods_watch.example.json`](goods_watch.example.json) | 对应账号独立的监控目标 `targets`、通知开关 `notify_enabled`、轮询策略与 `address_id`（默认 `auto_buy: false`）。 |
+| `accounts/watch_channel_state.json` | 自动生成 | 单通道共享监控的全局节流与退避状态。 |
 
 ---
 
@@ -194,12 +196,14 @@ Register-ScheduledTask -TaskName "CrealityGoodsWatch" -Action $WatchAction -Trig
 
 请严格按以下顺序执行：
 1. 检查当前环境的 Python 运行时（优先使用目录内 runtime\python.exe，否则检查系统 Python 3.8+）以及本机是否安装 Microsoft Edge 或 Chrome；本项目纯标准库实现，不要创建多余第三方依赖安装命令。
-2. 运行全部 10 个本地桩回归测试确认代码健康：
+2. 运行全部 11 个本地桩回归测试确认代码健康：
    - python -B tests/test_auth_flow.py
    - python -B tests/test_backoff_jitter.py
+   - python -B tests/test_boost.py
    - python -B tests/test_buy_address.py
    - python -B tests/test_delisted_watch.py
    - python -B tests/test_lottery_batch.py
+   - python -B tests/test_multi_account.py
    - python -B tests/test_notify_no_window.py
    - python -B tests/test_notify_toggle.py
    - python -B tests/test_scheduled_tasks.py
@@ -214,7 +218,7 @@ Register-ScheduledTask -TaskName "CrealityGoodsWatch" -Action $WatchAction -Trig
 
 ```text
 请帮我在当前 Linux/macOS 环境部署 Creality Cloud Automation：
-1. 检查 python3 >= 3.8 并逐一运行 tests/ 下全部 10 个回归测试（tests/test_*.py）。
+1. 检查 python3 >= 3.8 并逐一运行 tests/ 下全部 11 个回归测试（tests/test_*.py）。
 2. 初始化 goods_watch.json（保持 auto_buy=false），不要暴露 127.0.0.1:8765 以外的监听地址。
 3. 帮我生成并核对 crontab 条目：每天 08:30 运行 creality_checkin.py，每 5 分钟运行 watch_goods.py --once。
 4. 启动 python3 ui_server.py --no-open，并提示我在需要配置凭证时访问本地面板通过“手动粘贴凭证”验证登录。
@@ -229,6 +233,7 @@ creality-cloud-automation/
 ├── .github/
 │   └── workflows/
 │       └── release-portable.yml  # GitHub Actions 自动测试并打包 Windows 免安装便携版
+├── account_store.py                # 多账号隔离目录管理、注册表与旧版配置自动迁移
 ├── auth_manager.py               # 首次登录引导、浏览器 CDP Cookie 捕获与凭证管理
 ├── creality_checkin.py           # 每日自动签到脚本（支持 --check 与随机延迟重试）
 ├── lottery.py                    # 签到批量抽奖逻辑与异常保护
@@ -241,7 +246,7 @@ creality-cloud-automation/
 ├── docs/
 │   ├── assets/                   # 脱敏界面截图、demo.gif 与 Social Preview 封面图
 │   └── 项目树.md                  # 维护文件清单
-├── tests/                        # 10 个纯标准库本地桩回归测试
+├── tests/                        # 11 个纯标准库本地桩回归测试
 ├── start_ui.bat                  # Windows 启动 Web 控制台入口（自动识别 runtime/venv）
 ├── signin.bat                    # Windows 单次签到入口
 ├── start_watch.bat               # Windows 静默启动监控入口
@@ -253,14 +258,16 @@ creality-cloud-automation/
 
 ## 回归测试
 
-`tests/` 目录包含 10 个纯标准库回归测试（所有外部接口与浏览器调试连接均为本地桩替换，**不会发起真实网络请求、不会消耗抽奖次数、不会修改仓库根配置**）：
+`tests/` 目录包含 11 个纯标准库回归测试（所有外部接口与浏览器调试连接均为本地桩替换，**不会发起真实网络请求、不会消耗抽奖次数、不会修改仓库根配置**）：
 
 ```bash
 python -B tests/test_auth_flow.py
 python -B tests/test_backoff_jitter.py
+python -B tests/test_boost.py
 python -B tests/test_buy_address.py
 python -B tests/test_delisted_watch.py
 python -B tests/test_lottery_batch.py
+python -B tests/test_multi_account.py
 python -B tests/test_notify_no_window.py
 python -B tests/test_notify_toggle.py
 python -B tests/test_scheduled_tasks.py
@@ -297,9 +304,9 @@ python -B tests/test_target_autobuy.py
 
 ## 项目边界
 
-本项目**不提供**、也**不接受相关 PR**：
+本项目支持最多 **5 个个人/家庭账号的本地隔离管理**；**不提供**、也**不接受相关 PR**：
 
-- ❌ 多账号批量管理 / 账号池 / 批量登录
+- ❌ 大规模账号池 / 批量导入 / 号池轮换 / 跨账号并发抽奖与助力
 - ❌ 代理池、IP 轮换等规避平台限流的设施
 - ❌ 验证码识别或绕过
 - ❌ 接口签名逆向破解

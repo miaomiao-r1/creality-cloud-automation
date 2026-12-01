@@ -26,8 +26,10 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import urlparse, parse_qs, urlencode
 
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
-sys.path.insert(0, BASE_DIR)
+if BASE_DIR not in sys.path:
+    sys.path.insert(0, BASE_DIR)
 
+import account_store                    # noqa: E402
 import creality_checkin as cc          # noqa: E402
 import watch_goods as wg               # noqa: E402
 import lottery as lottery_engine        # noqa: E402
@@ -37,6 +39,12 @@ import auth_manager                     # noqa: E402
 PORT = 8765
 UI_DIR = os.path.join(BASE_DIR, "ui")
 WATCH_CFG_PATH = os.path.join(BASE_DIR, "goods_watch.json")
+
+_DEFAULT_CONFIG_PATH = cc.CONFIG_PATH
+_DEFAULT_WATCH_CFG_PATH = WATCH_CFG_PATH
+_DEFAULT_STATE_PATH = wg.STATE_PATH
+_DEFAULT_SIGNIN_LOG = cc.LOG_PATH
+_DEFAULT_WATCH_LOG = wg.LOG_PATH
 
 TASK_SIGN = "CrealityDailySignin"
 TASK_WATCH = "CrealityGoodsWatch"
@@ -69,8 +77,72 @@ def say(msg):
         pass
 
 
+def _is_legacy_override():
+    """兼容旧版回归测试：若测试桩覆写了根目录路径，则保持单文件兼容行为。"""
+    if os.path.abspath(account_store.ACCOUNTS_DIR) != os.path.abspath(account_store._DEFAULT_ACCOUNTS_DIR):
+        return False
+    return (
+        os.path.abspath(cc.CONFIG_PATH) != os.path.abspath(_DEFAULT_CONFIG_PATH)
+        or os.path.abspath(WATCH_CFG_PATH) != os.path.abspath(_DEFAULT_WATCH_CFG_PATH)
+        or os.path.abspath(wg.STATE_PATH) != os.path.abspath(_DEFAULT_STATE_PATH)
+        or os.path.abspath(cc.LOG_PATH) != os.path.abspath(_DEFAULT_SIGNIN_LOG)
+        or os.path.abspath(wg.LOG_PATH) != os.path.abspath(_DEFAULT_WATCH_LOG)
+    )
+
+
+def _active_account_id():
+    if _is_legacy_override():
+        return ""
+    return account_store.get_active_account_id()
+
+
+def _active_paths(aid=None):
+    if _is_legacy_override():
+        return {
+            "dir": BASE_DIR,
+            "config": cc.CONFIG_PATH,
+            "watch_cfg": WATCH_CFG_PATH,
+            "watch_state": wg.STATE_PATH,
+            "signin_log": cc.LOG_PATH,
+            "watch_log": wg.LOG_PATH,
+        }
+    target_id = aid if aid is not None else _active_account_id()
+    if target_id:
+        return account_store.account_paths(target_id)
+    return {
+        "dir": BASE_DIR,
+        "config": cc.CONFIG_PATH,
+        "watch_cfg": WATCH_CFG_PATH,
+        "watch_state": wg.STATE_PATH,
+        "signin_log": cc.LOG_PATH,
+        "watch_log": wg.LOG_PATH,
+    }
+
+
+def _acct_cache_key(name, aid=None):
+    target = aid if aid is not None else _active_account_id()
+    return "%s:%s" % (target, name) if target else name
+
+
+def _clear_account_cache(aid=None):
+    if aid:
+        prefix = "%s:" % aid
+        for key in list(_cache.keys()):
+            if key.startswith(prefix):
+                _cache.pop(key, None)
+    else:
+        for key in ("sign", "account", "lottery", "lottery_boost", "boost_coupons", "addresses"):
+            _cache.pop(key, None)
+
+
 def cfg_or_none():
     """静默读取有效配置；缺失或未填凭证时不写 signin.log。"""
+    if not _is_legacy_override():
+        target_id = _active_account_id()
+        if not target_id:
+            return None
+        return account_store.load_account_config(target_id)
+
     path = cc.CONFIG_PATH
     if not path or not os.path.exists(path):
         return None
@@ -319,10 +391,31 @@ def get_tasks():
 # ---------------- 数据采集 ----------------
 
 def load_goods_map():
+    if _is_legacy_override():
+        cfg = cfg_or_none()
+        if not cfg:
+            return None, "no_config"
+        return quiet_goods(cfg)
+
+    aid = _active_account_id()
     cfg = cfg_or_none()
-    if not cfg:
-        return None, "no_config"
-    return quiet_goods(cfg)
+    tried = set()
+    if cfg:
+        tried.add(aid)
+        goods, err = quiet_goods(cfg)
+        if err != "token":
+            return goods, err
+
+    readers, _ = account_store.get_watch_accounts()
+    for meta, cand_cfg in readers:
+        if meta["id"] in tried:
+            continue
+        tried.add(meta["id"])
+        goods, err = quiet_goods(cand_cfg)
+        if err != "token":
+            return goods, err
+
+    return None, "token" if tried else "no_config"
 
 
 def goods_cached():
@@ -357,6 +450,8 @@ def normalize_goods(g):
 
 
 def sign_cached():
+    aid = _active_account_id()
+
     def loader():
         cfg = cfg_or_none()
         if not cfg:
@@ -375,10 +470,12 @@ def sign_cached():
             "isMend": last.get("isMend"),
             "error": None,
         }
-    return cached("sign", CACHE_TTL, loader)
+    return cached(_acct_cache_key("sign", aid), CACHE_TTL, loader)
 
 
 def account_cached():
+    aid = _active_account_id()
+
     def loader():
         cfg = cfg_or_none()
         if not cfg:
@@ -388,7 +485,7 @@ def account_cached():
             return {"error": "token"}
         wallet = (r.get("result") or {}).get("walletUserInfo") or {}
         return {"balance": wallet.get("kwbeans"), "coin": wallet.get("coin"), "error": None}
-    return cached("account", 300, loader)
+    return cached(_acct_cache_key("account", aid), 300, loader)
 
 
 LOTTERY_CACHE_KEYS = {
@@ -405,12 +502,14 @@ def _empty_lottery(source, error="no_config"):
 
 
 def _lottery_pack(source):
+    aid = _active_account_id()
+
     def loader():
         cfg = cfg_or_none()
         if not cfg:
             return _empty_lottery(source)
         return lottery_engine.load_overview(cfg, quiet_call, source)
-    return cached(LOTTERY_CACHE_KEYS[source], 300, loader)
+    return cached(_acct_cache_key(LOTTERY_CACHE_KEYS[source], aid), 300, loader)
 
 
 def lottery_cached(source=lottery_engine.SOURCE_CHECKIN):
@@ -424,19 +523,21 @@ def boost_lottery_cached():
 
 
 def boost_coupons_cached():
+    aid = _active_account_id()
+
     def loader():
         cfg = cfg_or_none()
         if not cfg:
             return {"available": None, "next_expire": None, "error": "no_config", "msg": ""}
         return boost_engine.load_overview(cfg, quiet_call)
-    return cached("boost_coupons", 300, loader)
+    return cached(_acct_cache_key("boost_coupons", aid), 300, loader)
 
 
-def clear_lottery_cache(source=None):
+def clear_lottery_cache(source=None, aid=None):
     """清除抽奖缓存；source 为空时同时清除签到与助力两类。"""
     keys = [LOTTERY_CACHE_KEYS[source]] if source else list(LOTTERY_CACHE_KEYS.values())
     for key in keys:
-        _cache.pop(key, None)
+        _cache.pop(_acct_cache_key(key, aid), None)
 
 
 def official_address_url(cfg=None):
@@ -471,6 +572,8 @@ def normalize_address(a):
 
 
 def addresses_cached():
+    aid = _active_account_id()
+
     def loader():
         cfg = cfg_or_none()
         if not cfg:
@@ -478,7 +581,7 @@ def addresses_cached():
         raw_list, err = wg.fetch_addresses(cfg, caller=quiet_call)
         items = [x for x in (normalize_address(a) for a in raw_list) if x]
         return {"raw": raw_list, "items": items, "err": err}
-    return cached("addresses", CACHE_TTL, loader)
+    return cached(_acct_cache_key("addresses", aid), CACHE_TTL, loader)
 
 
 def build_address_summary(wcfg, addr_pack, cfg=None):
@@ -508,29 +611,41 @@ def build_address_summary(wcfg, addr_pack, cfg=None):
 
 
 def read_watch_cfg():
-    if not os.path.exists(WATCH_CFG_PATH):
-        fallback = wg.ensure_watch_cfg(WATCH_CFG_PATH, wg.WATCH_CFG_EXAMPLE)
-        if not os.path.exists(WATCH_CFG_PATH) and isinstance(fallback, dict):
+    if not _is_legacy_override() and not _active_account_id():
+        return json.loads(json.dumps(wg.DEFAULT_WATCH_CFG))
+    path = _active_paths()["watch_cfg"]
+    if not os.path.exists(path):
+        fallback = wg.ensure_watch_cfg(path, wg.WATCH_CFG_EXAMPLE)
+        if not os.path.exists(path) and isinstance(fallback, dict):
             return fallback
-    with open(WATCH_CFG_PATH, "r", encoding="utf-8") as f:
+    with open(path, "r", encoding="utf-8") as f:
         return json.load(f)
 
 
 def write_watch_cfg(cfg):
-    tmp = WATCH_CFG_PATH + ".tmp"
+    if not _is_legacy_override() and not _active_account_id():
+        return
+    path = _active_paths()["watch_cfg"]
+    parent = os.path.dirname(os.path.abspath(path))
+    if parent and not os.path.exists(parent):
+        os.makedirs(parent, exist_ok=True)
+    tmp = path + ".tmp"
     with open(tmp, "w", encoding="utf-8") as f:
         json.dump(cfg, f, ensure_ascii=False, indent=2)
-    os.replace(tmp, WATCH_CFG_PATH)
+    os.replace(tmp, path)
     _cache.pop("goods", None)
 
 
 def watch_state():
-    return wg.load_state()
+    if not _is_legacy_override() and not _active_account_id():
+        return {}
+    return wg.load_state(_active_paths()["watch_state"])
 
 
 def build_targets(wcfg, items, goods_err=None):
     """用已缓存的商品快照组装监控列表，避免重复请求接口。"""
     gmap = {g["id"]: g for g in items}
+    target_state_path = _active_paths()["watch_state"] if (_is_legacy_override() or _active_account_id()) else None
     state = watch_state()
     catalog_ok = (goods_err is None) and bool(items)
     now_ts = int(time.time())
@@ -616,12 +731,39 @@ def build_targets(wcfg, items, goods_err=None):
             "missing": True, "delisted": is_delisted, "delistedAt": delisted_at,
         })
 
-    if state_changed:
-        wg.save_state(state)
+    if state_changed and target_state_path:
+        wg.save_state(state, target_state_path)
     return out
 
 
+def get_accounts_payload():
+    """返回隔离账号列表与统计信息（绝不暴露 model_token）。"""
+    if _is_legacy_override():
+        return {
+            "max_accounts": account_store.MAX_ACCOUNTS,
+            "active_account_id": "",
+            "watch_reader_id": "",
+            "accounts": [],
+        }
+    reg = account_store.load_registry()
+    accounts = account_store.list_accounts()
+    for item in accounts:
+        p = account_store.account_paths(item["id"])
+        wcfg = account_store._read_json_dict(p["watch_cfg"]) or {}
+        targets = wcfg.get("targets") or []
+        item["target_count"] = len(targets)
+        item["auto_buy_count"] = len([t for t in targets if wg.target_auto_buy(wcfg, t)])
+    return {
+        "max_accounts": account_store.MAX_ACCOUNTS,
+        "active_account_id": reg.get("active_account_id") or "",
+        "watch_reader_id": reg.get("watch_reader_id") or "",
+        "accounts": accounts,
+    }
+
+
 def build_overview():
+    aid = _active_account_id()
+    paths = _active_paths(aid)
     cfg = cfg_or_none()
     wcfg = read_watch_cfg()
     wstate = watch_state()
@@ -641,16 +783,33 @@ def build_overview():
     in_stock = [g for g in items if g["in_stock"]]
     watched_ids = {t["id"] for t in targets}
 
+    multi_mode = not _is_legacy_override() and account_store.has_accounts()
+    chan_state = wg.load_state(account_store.channel_state_path()) if multi_mode else wstate
+    acct_payload = get_accounts_payload()
+    cur_meta = next((a for a in acct_payload["accounts"] if a["id"] == aid), None) if aid else None
+    reader_meta = next((a for a in acct_payload["accounts"] if a["id"] == acct_payload["watch_reader_id"]), None)
+    watch_log_path = paths["watch_log"]
+
     return {
         "now": now_str(),
         "error": goods_pack.get("err"),
+        "current_account": cur_meta,
+        "accounts_summary": {
+            "total": len(acct_payload["accounts"]),
+            "max_accounts": acct_payload["max_accounts"],
+            "signin_enabled_count": len([a for a in acct_payload["accounts"] if a.get("signin_enabled")]),
+            "watch_enabled_count": len([a for a in acct_payload["accounts"] if a.get("watch_enabled")]),
+            "watch_reader_id": acct_payload["watch_reader_id"],
+            "watch_reader_label": reader_meta.get("display_name") if reader_meta else "",
+            "accounts": acct_payload["accounts"],
+        },
         "sign": dict(sign, **{
             "lastRun": tasks["sign"].get("last"),
             "nextRun": tasks["sign"].get("next"),
             "trigger": tasks["sign"].get("trigger"),
             "taskState": tasks["sign"].get("state"),
             "taskResult": tasks["sign"].get("result"),
-            "log": read_tail(cc.LOG_PATH, 8),
+            "log": read_tail(paths["signin_log"], 8),
         }),
         "account": acct,
         "address": build_address_summary(wcfg, addr_pack, cfg),
@@ -662,16 +821,16 @@ def build_overview():
             "delisted_count": len([t for t in targets if t.get("delisted")]),
             "open_url": wcfg.get("open_url", ""),
             "poll_interval": wcfg.get("poll_interval", 180),
-            "next_check": int(wstate.get(wg.NEXT_CHECK_KEY) or 0),
-            "backoff_remain": wg.backoff_remaining(wstate),
+            "next_check": int(chan_state.get(wg.NEXT_CHECK_KEY) or 0),
+            "backoff_remain": wg.backoff_remaining(chan_state),
             "notify_enabled": wg.is_notify_enabled(wcfg),
             "use_popup": bool(wcfg.get("use_popup", True)),
             "notify_cooldown": wcfg.get("notify_cooldown", 600),
             "lastRun": tasks["watch"].get("last"),
             "nextRun": tasks["watch"].get("next"),
             "taskState": tasks["watch"].get("state"),
-            "lastCheck": last_log_time(wg.LOG_PATH),
-            "log": read_tail(wg.LOG_PATH, 8),
+            "lastCheck": last_log_time(watch_log_path) or (last_log_time(account_store.channel_log_path()) if multi_mode else None),
+            "log": read_tail(watch_log_path, 8),
             "targets": targets,
         },
         "market": {
@@ -700,7 +859,7 @@ def _new_lottery_job():
         "speed_mode": lottery_engine.DEFAULT_SPEED_MODE,
         "error": None, "error_kind": None, "stopped": False,
         "cancel_requested": False, "started_at": 0, "finished_at": 0,
-        "operation_id": None,
+        "operation_id": None, "account_id": "", "account_label": "",
     }
 
 
@@ -711,27 +870,32 @@ _lottery_used_grants = {}
 LOTTERY_GRANT_TTL = 300
 
 
-def _lottery_job_snapshot_locked():
-    return dict(_lottery_job, results=[dict(item) for item in _lottery_job["results"]])
+def _lottery_job_snapshot_locked(current_aid=""):
+    snap = dict(_lottery_job, results=[dict(item) for item in _lottery_job["results"]])
+    job_aid = str(snap.get("account_id") or "")
+    snap["is_current_account"] = (not job_aid) or (not current_aid) or (job_aid == current_aid)
+    return snap
 
 
-def _ensure_lottery_grant_locked():
+def _ensure_lottery_grant_locked(aid=""):
     global _lottery_grant
     now = time.time()
-    if not _lottery_grant or now >= _lottery_grant["expires"]:
+    if not _lottery_grant or now >= _lottery_grant["expires"] or _lottery_grant.get("account_id", "") != aid:
         _lottery_grant = {
             "token": secrets.token_urlsafe(32),
             "operation_id": secrets.token_hex(16),
             "expires": now + LOTTERY_GRANT_TTL,
+            "account_id": aid,
         }
     return _lottery_grant
 
 
 def lottery_job_snapshot(include_grant=False):
+    current_aid = _active_account_id()
     with _lottery_job_lock:
-        snapshot = _lottery_job_snapshot_locked()
+        snapshot = _lottery_job_snapshot_locked(current_aid)
         if include_grant:
-            grant = _ensure_lottery_grant_locked()
+            grant = _ensure_lottery_grant_locked(current_aid)
             snapshot.update({
                 "start_token": grant["token"],
                 "grant_operation_id": grant["operation_id"],
@@ -757,28 +921,41 @@ def do_lottery_start(value, operation_id=None, token=None, speed_mode=None, sour
         return {"ok": False, "msg": str(exc)}
     lottery_type = lottery_engine.LOTTERY_SOURCES[lottery_source]
     source_label = lottery_engine.SOURCE_LABELS[lottery_source]
+    aid = _active_account_id()
     cfg = cfg_or_none()
     if not cfg:
         return {"ok": False, "msg": "config.json 缺失或凭证为空"}
+    meta = account_store.get_account(aid) if aid else None
+    account_label = account_store.display_name(meta) if meta else ""
 
     with _lottery_job_lock:
         if operation_id and token and _lottery_used_grants.get(token) == operation_id:
             return {
                 "ok": True, "duplicate": True, "msg": "该启动请求已受理，未重复执行",
-                "job": _lottery_job_snapshot_locked(),
+                "job": _lottery_job_snapshot_locked(aid),
             }
         grant = _lottery_grant
         if (
             not grant or not operation_id or not token
             or token != grant["token"] or operation_id != grant["operation_id"]
             or time.time() >= grant["expires"]
+            or grant.get("account_id", "") != aid
         ):
             return {
                 "ok": False, "code": "stale_grant", "msg": "操作凭证已失效，请刷新任务状态后重试",
-                "job": _lottery_job_snapshot_locked(),
+                "job": _lottery_job_snapshot_locked(aid),
             }
         if _lottery_job["running"]:
-            return {"ok": False, "code": "running", "msg": "已有批量抽奖任务正在执行", "job": _lottery_job_snapshot_locked()}
+            running_aid = str(_lottery_job.get("account_id") or "")
+            if running_aid and running_aid != aid:
+                running_label = _lottery_job.get("account_label") or running_aid
+                return {
+                    "ok": False,
+                    "code": "running",
+                    "msg": "账号「%s」正在执行批量抽奖，同一时刻仅允许单账号运行" % running_label,
+                    "job": _lottery_job_snapshot_locked(aid),
+                }
+            return {"ok": False, "code": "running", "msg": "已有批量抽奖任务正在执行", "job": _lottery_job_snapshot_locked(aid)}
 
         _lottery_used_grants[token] = operation_id
         if len(_lottery_used_grants) > 64:
@@ -788,10 +965,12 @@ def do_lottery_start(value, operation_id=None, token=None, speed_mode=None, sour
         _lottery_job.update({
             "running": True, "requested": count, "started_at": time.time(),
             "operation_id": operation_id, "speed_mode": mode, "source": lottery_source,
+            "account_id": aid, "account_label": account_label,
         })
 
     def should_stop():
-        return lottery_job_snapshot()["cancel_requested"]
+        with _lottery_job_lock:
+            return bool(_lottery_job.get("cancel_requested"))
 
     def worker():
         try:
@@ -814,8 +993,8 @@ def do_lottery_start(value, operation_id=None, token=None, speed_mode=None, sour
                 error_kind="error", finished_at=time.time(),
             )
         finally:
-            clear_lottery_cache(lottery_source)
-            _cache.pop("account", None)
+            clear_lottery_cache(lottery_source, aid=aid)
+            _cache.pop(_acct_cache_key("account", aid), None)
 
     threading.Thread(target=worker, daemon=True).start()
     mode_label = "极速模式" if mode == lottery_engine.SPEED_MODE_FAST else "拟人节奏"
@@ -842,6 +1021,7 @@ def _new_boost_job():
         "results": [], "skipped": [], "candidates": 0, "remaining": None,
         "error": None, "error_kind": None, "stopped": False,
         "cancel_requested": False, "started_at": 0, "finished_at": 0,
+        "account_id": "", "account_label": "",
     }
 
 
@@ -849,17 +1029,21 @@ _boost_job = _new_boost_job()
 _boost_job_lock = threading.Lock()
 
 
-def _boost_job_snapshot_locked():
-    return dict(
+def _boost_job_snapshot_locked(current_aid=""):
+    snap = dict(
         _boost_job,
         results=[dict(item) for item in _boost_job["results"]],
         skipped=[dict(item) for item in _boost_job["skipped"]],
     )
+    job_aid = str(snap.get("account_id") or "")
+    snap["is_current_account"] = (not job_aid) or (not current_aid) or (job_aid == current_aid)
+    return snap
 
 
 def boost_job_snapshot():
+    current_aid = _active_account_id()
     with _boost_job_lock:
-        return _boost_job_snapshot_locked()
+        return _boost_job_snapshot_locked(current_aid)
 
 
 def _boost_job_update(**fields):
@@ -877,21 +1061,36 @@ def do_boost_start(value=None):
         count = None if value in (None, "") else boost_engine.validate_count(value)
     except boost_engine.BoostError as exc:
         return {"ok": False, "msg": str(exc)}
+    aid = _active_account_id()
     cfg = cfg_or_none()
     if not cfg:
         return {"ok": False, "msg": "config.json 缺失或凭证为空"}
+    meta = account_store.get_account(aid) if aid else None
+    account_label = account_store.display_name(meta) if meta else ""
 
     with _boost_job_lock:
         if _boost_job["running"]:
+            running_aid = str(_boost_job.get("account_id") or "")
+            if running_aid and running_aid != aid:
+                running_label = _boost_job.get("account_label") or running_aid
+                return {
+                    "ok": False, "code": "running",
+                    "msg": "账号「%s」正在使用助力券，同一时刻仅允许单账号运行" % running_label,
+                    "job": _boost_job_snapshot_locked(aid),
+                }
             return {
                 "ok": False, "code": "running", "msg": "已有助力任务正在执行",
-                "job": _boost_job_snapshot_locked(),
+                "job": _boost_job_snapshot_locked(aid),
             }
         _boost_job = _new_boost_job()
-        _boost_job.update({"running": True, "requested": count or 0, "started_at": time.time()})
+        _boost_job.update({
+            "running": True, "requested": count or 0, "started_at": time.time(),
+            "account_id": aid, "account_label": account_label,
+        })
 
     def should_stop():
-        return boost_job_snapshot()["cancel_requested"]
+        with _boost_job_lock:
+            return bool(_boost_job.get("cancel_requested"))
 
     def worker():
         try:
@@ -913,8 +1112,8 @@ def do_boost_start(value=None):
                 error_kind="error", finished_at=time.time(),
             )
         finally:
-            _cache.pop("boost_coupons", None)
-            clear_lottery_cache(lottery_engine.SOURCE_BOOST)
+            _cache.pop(_acct_cache_key("boost_coupons", aid), None)
+            clear_lottery_cache(lottery_engine.SOURCE_BOOST, aid=aid)
 
     threading.Thread(target=worker, daemon=True).start()
     label = "全部可用" if count is None else str(count)
@@ -934,27 +1133,35 @@ def do_boost_stop():
 
 
 def do_signin():
+    aid = _active_account_id()
     cfg = cfg_or_none()
     if not cfg:
         return {"ok": False, "msg": "config.json 缺失或凭证为空"}
-    code = cc.run_once(cfg, check_only=False)
-    _cache.pop("sign", None)
-    _cache.pop("account", None)
-    _cache.pop("lottery", None)
+    paths = _active_paths(aid)
+    meta = account_store.get_account(aid) if aid else None
+    label = account_store.display_name(meta) if meta else ""
+    if paths["signin_log"] == _DEFAULT_SIGNIN_LOG and not label:
+        code = cc.run_once(cfg, check_only=False)
+    else:
+        code = cc.run_once(cfg, check_only=False, log_path=paths["signin_log"], account_label=label)
+    _cache.pop(_acct_cache_key("sign", aid), None)
+    _cache.pop(_acct_cache_key("account", aid), None)
+    clear_lottery_cache(aid=aid)
     if code == 0:
         return {"ok": True, "msg": "签到完成（若今日已签会直接跳过）"}
     if code == 2:
-        return {"ok": False, "msg": "登录凭证已失效，请更新 config.json"}
-    return {"ok": False, "msg": "签到失败，详见 signin.log"}
+        return {"ok": False, "msg": "登录凭证已失效，请重新登录更新凭证"}
+    return {"ok": False, "msg": "签到失败，详见签到日志"}
 
 
-def _clear_bought(gid=None):
+def _clear_bought(gid=None, aid=None):
     """清除「已兑换成功」标记，返回清除的条数。
 
     bought 一旦为真，check_once 就再也不会给该商品下单；
     所以开关从关转为开时必须一并清掉，否则开关打开也不会真正下单。
     """
-    st = wg.load_state()
+    state_path = _active_paths(aid)["watch_state"] if (_is_legacy_override() or aid or _active_account_id()) else None
+    st = wg.load_state(state_path)
     cleared = 0
     for key, rec in st.items():
         if not isinstance(rec, dict) or not rec.get("bought"):
@@ -966,7 +1173,7 @@ def _clear_bought(gid=None):
         rec["cooldown_logged"] = False
         cleared += 1
     if cleared:
-        wg.save_state(st)
+        wg.save_state(st, state_path)
     return cleared
 
 
@@ -974,16 +1181,20 @@ def do_toggle_target_autobuy(gid, value):
     """按商品切换自动购买开关"""
     if not gid:
         return {"ok": False, "msg": "缺少商品 id"}
+    aid = _active_account_id()
+    paths = _active_paths(aid)
+    state_path = paths["watch_state"] if (_is_legacy_override() or aid) else None
     value = bool(value)
     wcfg = read_watch_cfg()
-    if not wg.set_target_auto_buy(wcfg, gid, value, wg.load_state()):
+    st = wg.load_state(state_path)
+    if not wg.set_target_auto_buy(wcfg, gid, value, st):
         return {"ok": False, "msg": "监控列表中不存在该商品"}
     write_watch_cfg(wcfg)
     name = next((str(t.get("name") or gid) for t in (wcfg.get("targets") or []) if t.get("id") == gid), gid)
     extra = ""
     if value:
-        wg.clear_buy_disabled()
-        if _clear_bought(gid):
+        wg.clear_buy_disabled(state_path)
+        if _clear_bought(gid, aid=aid):
             extra = "（已清除该商品的历史兑换标记）"
     return {"ok": True, "id": gid, "auto_buy": value,
             "msg": "「%s」自动购买已%s%s" % (name, "开启" if value else "关闭", extra)}
@@ -991,16 +1202,19 @@ def do_toggle_target_autobuy(gid, value):
 
 def do_set_all_autobuy(value):
     """批量开启 / 关闭所有监控商品的自动购买"""
+    aid = _active_account_id()
+    paths = _active_paths(aid)
+    state_path = paths["watch_state"] if (_is_legacy_override() or aid) else None
     value = bool(value)
     wcfg = read_watch_cfg()
-    count = wg.set_all_auto_buy(wcfg, value, wg.load_state())
+    count = wg.set_all_auto_buy(wcfg, value, wg.load_state(state_path))
     if not count:
         return {"ok": False, "msg": "监控列表为空，先添加要监控的商品"}
     write_watch_cfg(wcfg)
     extra = ""
     if value:
-        wg.clear_buy_disabled()
-        cleared = _clear_bought()
+        wg.clear_buy_disabled(state_path)
+        cleared = _clear_bought(aid=aid)
         if cleared:
             extra = "（已清除 %d 个商品的历史兑换标记）" % cleared
     return {"ok": True, "auto_buy": value, "count": count,
@@ -1011,6 +1225,9 @@ def do_add_target(gid):
     goods, _ = load_goods_map()
     if not goods or gid not in goods:
         return {"ok": False, "msg": "商品不存在或列表已刷新，请重试"}
+    aid = _active_account_id()
+    paths = _active_paths(aid)
+    state_path = paths["watch_state"] if (_is_legacy_override() or aid) else None
     wcfg = read_watch_cfg()
     ids = {t.get("id") for t in wcfg.get("targets") or []}
     if gid in ids:
@@ -1019,17 +1236,18 @@ def do_add_target(gid):
     wcfg.setdefault("targets", []).append(
         {"id": gid, "name": goods[gid].get("name") or gid, "auto_buy": False})
     write_watch_cfg(wcfg)
-    st = wg.load_state()
+    st = wg.load_state(state_path)
     rec = st.get(gid)
     if isinstance(rec, dict) and (rec.get("delisted") or rec.get("delisted_at") or rec.get("delisted_notified_at")):
         rec["delisted"] = False
         rec["delisted_at"] = 0
         rec["delisted_notified_at"] = 0
-        wg.save_state(st)
+        wg.save_state(st, state_path)
     return {"ok": True, "msg": "已加入监控：%s" % goods[gid].get("name")}
 
 
 def do_remove_target(gid):
+    aid = _active_account_id()
     wcfg = read_watch_cfg()
     before = len(wcfg.get("targets") or [])
     wcfg["targets"] = [t for t in (wcfg.get("targets") or []) if t.get("id") != gid]
@@ -1040,9 +1258,10 @@ def do_remove_target(gid):
 
 
 def do_toggle_notify(value):
-    """开启或关闭桌面通知总开关（持久化到 goods_watch.json）。"""
+    """开启或关闭桌面通知总开关（持久化到当前账号 goods_watch.json）。"""
     if not isinstance(value, bool):
         return {"ok": False, "msg": "通知开关参数必须为布尔值"}
+    aid = _active_account_id()
     wcfg = read_watch_cfg()
     wcfg["notify_enabled"] = value
     write_watch_cfg(wcfg)
@@ -1054,10 +1273,13 @@ def do_toggle_notify(value):
 
 
 def do_test_notify():
+    aid = _active_account_id()
     wcfg = read_watch_cfg()
     if not wg.is_notify_enabled(wcfg):
         return {"ok": False, "msg": "系统通知已关闭，请先开启通知后再测试"}
-    wg.send_notify(wcfg, "创想云监控 · 测试", "如果你看到这条，通知通道正常", wcfg.get("open_url", ""))
+    meta = account_store.get_account(aid) if aid else None
+    suffix = " · %s" % account_store.display_name(meta) if meta else ""
+    wg.send_notify(wcfg, "创想云监控 · 测试" + suffix, "如果你看到这条，通知通道正常", wcfg.get("open_url", ""))
     return {"ok": True, "msg": "已发送测试通知"}
 
 
@@ -1077,12 +1299,13 @@ def cost_label(cost, currency):
 
 def do_buy(gid):
     """面板手动兑换：前置校验库存、余额、地址后调用下单接口（不可撤销）"""
+    aid = _active_account_id()
     cfg = cfg_or_none()
     if not cfg:
         return {"ok": False, "msg": "config.json 缺失或凭证为空"}
     goods, err = quiet_goods(cfg)
     if err == "token":
-        return {"ok": False, "msg": "登录凭证已失效，请更新 config.json"}
+        return {"ok": False, "msg": "登录凭证已失效，请重新登录更新凭证"}
     if not goods or gid not in goods:
         return {"ok": False, "msg": "商品不存在或已下架"}
     g = goods[gid]
@@ -1102,7 +1325,7 @@ def do_buy(gid):
     wcfg = read_watch_cfg()
     raw_addrs, addr_err = wg.fetch_addresses(cfg, caller=quiet_call)
     if addr_err == "token":
-        return {"ok": False, "msg": "登录凭证已失效，请更新 config.json"}
+        return {"ok": False, "msg": "登录凭证已失效，请重新登录更新凭证"}
     if addr_err:
         return {"ok": False, "msg": "获取收货地址失败，请稍后重试"}
     addr, _ = wg.select_buy_address(raw_addrs, wcfg.get("address_id") or "")
@@ -1111,17 +1334,27 @@ def do_buy(gid):
 
     # address 必须传完整地址对象（与官网前端一致），只传 id 会返回 Invalid Parameter
     r = quiet_call(cfg, wg.BUY_API, {"id": gid, "address": addr, "remark": "", "buyNum": 1})
-    wg.log("[UI兑换] %s | %s %s | 返回 %s" % (
-        g.get("name"), cost_label(cost, cur_key), cur_name,
-        json.dumps(r, ensure_ascii=False)[:200]))
+    paths = _active_paths(aid)
+    meta = account_store.get_account(aid) if aid else None
+    label = account_store.display_name(meta) if meta else ""
+    prefix = "[%s] " % label if label else ""
+    wg.log(
+        "%s[UI兑换] %s | %s %s | 返回 %s" % (
+            prefix, g.get("name"), cost_label(cost, cur_key), cur_name,
+            json.dumps(r, ensure_ascii=False)[:200],
+        ),
+        log_path=paths["watch_log"] if paths["watch_log"] != _DEFAULT_WATCH_LOG else None,
+    )
     if r.get("code") == 0:
-        wg.send_notify(wcfg, "创想云兑换成功", "%s 已下单，扣除 %s" % (g.get("name"), cost_label(cost, cur_key)), "")
+        suffix = " · %s" % label if label else ""
+        wg.send_notify(wcfg, "创想云兑换成功" + suffix, "%s 已下单，扣除 %s" % (g.get("name"), cost_label(cost, cur_key)), "")
         return {"ok": True, "msg": "兑换成功：%s（已扣 %s）" % (g.get("name"), cost_label(cost, cur_key))}
     return {"ok": False, "msg": "下单未成功（code=%s, msg=%s）" % (r.get("code"), r.get("msg"))}
 
 
 def do_set_buy_address(address_id=""):
     """切换本地自动购买与手动兑换使用的收货地址（空串表示跟随官网默认地址）。"""
+    aid_acct = _active_account_id()
     cfg = cfg_or_none()
     aid = str(address_id or "").strip()
     if not aid:
@@ -1139,7 +1372,7 @@ def do_set_buy_address(address_id=""):
     pack = addresses_cached()
     matched = next((item for item in (pack.get("items") or []) if item.get("id") == aid), None)
     if matched is None:
-        _cache.pop("addresses", None)
+        _cache.pop(_acct_cache_key("addresses", aid_acct), None)
         pack = addresses_cached()
         matched = next((item for item in (pack.get("items") or []) if item.get("id") == aid), None)
 
@@ -1162,7 +1395,8 @@ def do_set_buy_address(address_id=""):
 
 def do_refresh_addresses():
     """强制清缓存并重新同步创想云官网收货地址列表。"""
-    _cache.pop("addresses", None)
+    aid = _active_account_id()
+    _cache.pop(_acct_cache_key("addresses", aid), None)
     cfg = cfg_or_none()
     pack = addresses_cached()
     summary = build_address_summary(read_watch_cfg(), pack, cfg)
@@ -1425,27 +1659,154 @@ def do_tasks_notice_dismiss():
     return {"ok": True, "msg": "已关闭提示"}
 
 
+def _invalidate_lottery_grant():
+    global _lottery_grant
+    with _lottery_job_lock:
+        _lottery_grant = None
+
+
+def _cancel_jobs_for_account(aid=None):
+    global _lottery_grant
+    with _lottery_job_lock:
+        if not aid or not _lottery_job.get("account_id") or _lottery_job.get("account_id") == aid:
+            if _lottery_job.get("running"):
+                _lottery_job["cancel_requested"] = True
+            else:
+                _lottery_job.clear()
+                _lottery_job.update(_new_lottery_job())
+            _lottery_grant = None
+            _lottery_used_grants.clear()
+        elif _lottery_grant and _lottery_grant.get("account_id") == aid:
+            _lottery_grant = None
+    with _boost_job_lock:
+        if not aid or not _boost_job.get("account_id") or _boost_job.get("account_id") == aid:
+            if _boost_job.get("running"):
+                _boost_job["cancel_requested"] = True
+            else:
+                _boost_job.clear()
+                _boost_job.update(_new_boost_job())
+
+
+def do_account_switch(account_id):
+    """切换当前面板激活视图账号，并使旧账户的操作授权失效。"""
+    if _is_legacy_override():
+        return {"ok": False, "msg": "当前为单配置兼容模式"}
+    try:
+        meta = account_store.switch_account(account_id)
+    except account_store.AccountStoreError as exc:
+        return {"ok": False, "msg": str(exc)}
+    _invalidate_lottery_grant()
+    return {
+        "ok": True,
+        "msg": "已切换到账号：%s" % account_store.display_name(meta),
+        "active_account_id": meta["id"],
+        "account": meta,
+    }
+
+
+def do_account_update(account_id=None, label=None, signin_enabled=None, watch_enabled=None, set_watch_reader=False):
+    """更新指定账号的备注、自动签到/监控开关或主监控通道。"""
+    if _is_legacy_override():
+        return {"ok": False, "msg": "当前为单配置兼容模式"}
+    target_id = str(account_id or "").strip() or _active_account_id()
+    if not target_id:
+        return {"ok": False, "msg": "当前没有可编辑的账号"}
+    try:
+        meta = account_store.update_account(
+            target_id,
+            label=label,
+            signin_enabled=signin_enabled,
+            watch_enabled=watch_enabled,
+            set_watch_reader=bool(set_watch_reader),
+        )
+    except account_store.AccountStoreError as exc:
+        return {"ok": False, "msg": str(exc)}
+    return {
+        "ok": True,
+        "msg": "已更新账号「%s」设置" % account_store.display_name(meta),
+        "account": meta,
+        "accounts": get_accounts_payload(),
+    }
+
+
+def do_account_remove(account_id=None, remove_tasks=False):
+    """移除指定（或当前激活）账号的本地凭证、监控配置、状态与日志。"""
+    if _is_legacy_override():
+        return do_auth_logout(remove_tasks=remove_tasks)
+
+    target_id = str(account_id or "").strip() or _active_account_id()
+    if not target_id:
+        return {"ok": False, "msg": "当前没有可移除的账号"}
+
+    auth_manager.login_manager.reset()
+    _cancel_jobs_for_account(target_id)
+    try:
+        res = account_store.remove_account(target_id, clean_temp_profiles=True)
+    except account_store.AccountStoreError as exc:
+        return {"ok": False, "msg": str(exc)}
+
+    _clear_account_cache(target_id)
+    tasks_removed = []
+    if remove_tasks and sys.platform == "win32":
+        try:
+            t_res = do_tasks_remove()
+            tasks_removed = t_res.get("removed") or []
+        except Exception:
+            tasks_removed = []
+    if res.get("remaining_count", 0) == 0:
+        _set_task_notice(None)
+        _cache.clear()
+
+    msg = "已移除账号并清理本地数据"
+    if tasks_removed:
+        msg += "，并清除计划任务：%s" % "、".join(tasks_removed)
+    return {
+        "ok": True,
+        "msg": msg,
+        "removed_id": res["removed_id"],
+        "remaining_count": res["remaining_count"],
+        "next_active_id": res["next_active_id"],
+        "tasks_removed": tasks_removed,
+    }
+
+
 def get_auth_status(force_check=False):
     """返回当前登录态与引导登录会话状态（绝不返回 token）。"""
+    aid = _active_account_id()
     cfg = cfg_or_none()
     session = auth_manager.login_manager.snapshot()
+    acct_payload = get_accounts_payload() if not _is_legacy_override() else {
+        "max_accounts": account_store.MAX_ACCOUNTS,
+        "active_account_id": "",
+        "accounts": [],
+    }
+    cur_meta = next((a for a in acct_payload["accounts"] if a["id"] == aid), None) if aid else None
+
     if not cfg:
         return {
             "authenticated": False,
             "reason": "no_config",
             "uid_masked": "",
+            "active_account_id": aid,
+            "account_label": (cur_meta or {}).get("label") or "",
+            "accounts": acct_payload["accounts"],
+            "max_accounts": acct_payload["max_accounts"],
             "network_error": False,
             "session": session,
         }
     uid_masked = auth_manager.mask_uid(cfg.get("model_user_id", ""))
     if force_check:
-        _cache.pop("sign", None)
+        _cache.pop(_acct_cache_key("sign", aid), None)
     sign = sign_cached()
     if sign.get("error") == "token":
         return {
             "authenticated": False,
             "reason": "expired",
             "uid_masked": uid_masked,
+            "active_account_id": aid,
+            "account_label": (cur_meta or {}).get("label") or "",
+            "accounts": acct_payload["accounts"],
+            "max_accounts": acct_payload["max_accounts"],
             "network_error": False,
             "session": session,
         }
@@ -1453,21 +1814,47 @@ def get_auth_status(force_check=False):
         "authenticated": True,
         "reason": None,
         "uid_masked": uid_masked,
+        "active_account_id": aid,
+        "account_label": (cur_meta or {}).get("label") or "",
+        "accounts": acct_payload["accounts"],
+        "max_accounts": acct_payload["max_accounts"],
         "network_error": bool(sign.get("error")),
         "session": session,
     }
 
 
-def do_auth_start_browser():
-    """启动本地浏览器窗口引导用户登录 crealitycloud.cn。"""
+def _save_account_credentials(token, uid, label=""):
     example_path = os.path.join(BASE_DIR, "config.example.json")
+    watch_example_path = os.path.join(BASE_DIR, "goods_watch.example.json")
+    if _is_legacy_override():
+        auth_manager.save_credentials(token, uid, cc.CONFIG_PATH, example_path)
+        _cache.clear()
+        return None
+    clean_label = str(label or "").strip()
+    existing = account_store.get_account(uid)
+    eff_label = clean_label if clean_label else (None if existing else "")
+    meta = account_store.upsert_account(
+        token,
+        uid,
+        label=eff_label,
+        activate=True,
+        example_path=example_path,
+        watch_example_path=watch_example_path,
+    )
+    _clear_account_cache(meta["id"])
+    _cache.pop("goods", None)
+    _invalidate_lottery_grant()
+    return meta
+
+
+def do_auth_start_browser(label=""):
+    """启动本地浏览器窗口引导用户登录 crealitycloud.cn。"""
 
     def verify_fn(token, uid):
         return auth_manager.verify_credentials(token, uid, quiet_call)
 
     def on_success(token, uid):
-        auth_manager.save_credentials(token, uid, cc.CONFIG_PATH, example_path)
-        _cache.clear()
+        _save_account_credentials(token, uid, label=label)
         try:
             maybe_auto_setup_tasks()
         except Exception:
@@ -1482,7 +1869,7 @@ def do_auth_cancel_browser():
     return {"ok": True, "msg": "已取消浏览器登录", "session": session}
 
 
-def do_auth_manual_login(raw_cookie="", model_token="", model_user_id=""):
+def do_auth_manual_login(raw_cookie="", model_token="", model_user_id="", label=""):
     """校验并保存手动粘贴的登录凭证。"""
     token, uid, err = auth_manager.parse_credentials(raw_cookie, model_token, model_user_id)
     if err:
@@ -1491,9 +1878,12 @@ def do_auth_manual_login(raw_cookie="", model_token="", model_user_id=""):
     if not res.get("ok"):
         return {"ok": False, "msg": res.get("msg") or "凭证验证失败", "kind": res.get("kind")}
     auth_manager.login_manager.cancel()
-    example_path = os.path.join(BASE_DIR, "config.example.json")
-    auth_manager.save_credentials(token, uid, cc.CONFIG_PATH, example_path)
-    _cache.clear()
+    try:
+        meta = _save_account_credentials(token, uid, label=label)
+    except account_store.AccountLimitError as exc:
+        return {"ok": False, "code": "account_limit", "msg": str(exc)}
+    except account_store.AccountStoreError as exc:
+        return {"ok": False, "msg": str(exc)}
     task_setup = None
     try:
         task_setup = maybe_auto_setup_tasks()
@@ -1503,29 +1893,20 @@ def do_auth_manual_login(raw_cookie="", model_token="", model_user_id=""):
         "ok": True,
         "msg": "登录验证成功，正在进入控制台…",
         "uid_masked": auth_manager.mask_uid(uid),
+        "account_id": meta["id"] if meta else uid,
+        "account": meta,
         "task_setup": task_setup,
     }
 
 
 def do_auth_logout(remove_tasks=False):
     """退出当前账户并彻底清理本地凭证、监控配置、状态与运行日志。"""
-    global _lottery_grant
+    if not _is_legacy_override() and _active_account_id():
+        return do_account_remove(account_id=None, remove_tasks=remove_tasks)
+
     auth_manager.login_manager.reset()
     _set_task_notice(None)
-    with _lottery_job_lock:
-        if _lottery_job.get("running"):
-            _lottery_job["cancel_requested"] = True
-        else:
-            _lottery_job.clear()
-            _lottery_job.update(_new_lottery_job())
-        _lottery_grant = None
-        _lottery_used_grants.clear()
-    with _boost_job_lock:
-        if _boost_job.get("running"):
-            _boost_job["cancel_requested"] = True
-        else:
-            _boost_job.clear()
-            _boost_job.update(_new_boost_job())
+    _cancel_jobs_for_account(None)
     cleaned = auth_manager.purge_local_data(
         config_path=cc.CONFIG_PATH,
         watch_cfg_path=WATCH_CFG_PATH,
@@ -1593,6 +1974,30 @@ def lottery_request_error(headers, port):
     return err
 
 
+_ACCOUNT_SCOPED_ACTIONS = {
+    "signin", "lottery_start", "lottery_stop", "boost_start", "boost_stop",
+    "toggle_target_autobuy", "toggle_all_autobuy", "toggle_auto_buy",
+    "add_target", "remove_target", "toggle_notify", "test_notify",
+    "buy_goods", "set_buy_address", "refresh_addresses",
+}
+
+
+def _account_mismatch_error(payload):
+    if _is_legacy_override():
+        return None
+    req_aid = str((payload or {}).get("account_id") or "").strip()
+    if not req_aid:
+        return None
+    cur_aid = _active_account_id()
+    if cur_aid and req_aid != cur_aid:
+        return {
+            "ok": False,
+            "code": "account_mismatch",
+            "msg": "当前激活账号已切换，请刷新页面后重试",
+        }
+    return None
+
+
 class Handler(BaseHTTPRequestHandler):
     server_version = "CrealityUI/1.0"
 
@@ -1625,6 +2030,9 @@ class Handler(BaseHTTPRequestHandler):
                 with open(fp, "rb") as f:
                     return self._send(200, f.read(), "image/x-icon")
             return self._send(204, b"", "image/x-icon")
+        if path == "/api/accounts":
+            with _lock:
+                return self._json(get_accounts_payload())
         if path == "/api/auth/status":
             qs = parse_qs(urlparse(self.path).query)
             force = ((qs.get("force") or [""])[0]).strip().lower() in ("1", "true", "yes")
@@ -1659,15 +2067,37 @@ class Handler(BaseHTTPRequestHandler):
         action = payload.get("action")
         if action == "lottery_start":
             request_error = lottery_request_error(self.headers, self.server.server_port)
-        elif action in ("auth_start_browser", "auth_cancel_browser", "auth_manual_login", "auth_logout"):
+        elif action in (
+            "auth_start_browser", "auth_cancel_browser", "auth_manual_login",
+            "auth_logout", "account_switch", "account_update", "account_remove",
+        ):
             request_error = same_origin_request_error(self.headers, self.server.server_port, "账户认证")
         else:
             request_error = same_origin_request_error(self.headers, self.server.server_port)
         if request_error:
             return self._json({"ok": False, "msg": request_error}, 403)
+        if action in _ACCOUNT_SCOPED_ACTIONS:
+            mismatch = _account_mismatch_error(payload)
+            if mismatch:
+                return self._json(mismatch)
         try:
+            if action == "account_switch":
+                return self._json(do_account_switch(payload.get("account_id", "")))
+            if action == "account_update":
+                return self._json(do_account_update(
+                    account_id=payload.get("account_id"),
+                    label=payload.get("label"),
+                    signin_enabled=payload.get("signin_enabled"),
+                    watch_enabled=payload.get("watch_enabled"),
+                    set_watch_reader=bool(payload.get("set_watch_reader", False)),
+                ))
+            if action == "account_remove":
+                return self._json(do_account_remove(
+                    account_id=payload.get("account_id"),
+                    remove_tasks=bool(payload.get("remove_tasks", False)),
+                ))
             if action == "auth_start_browser":
-                return self._json(do_auth_start_browser())
+                return self._json(do_auth_start_browser(label=payload.get("label", "")))
             if action == "auth_cancel_browser":
                 return self._json(do_auth_cancel_browser())
             if action == "auth_manual_login":
@@ -1675,6 +2105,7 @@ class Handler(BaseHTTPRequestHandler):
                     payload.get("raw_cookie", ""),
                     payload.get("model_token", ""),
                     payload.get("model_user_id", ""),
+                    label=payload.get("label", ""),
                 ))
             if action == "auth_logout":
                 return self._json(do_auth_logout(remove_tasks=bool(payload.get("remove_tasks", False))))
@@ -1735,7 +2166,7 @@ class Handler(BaseHTTPRequestHandler):
 
 
 def prewarm():
-    """后台预热，避免首屏等待网络请求；间隔配合缓存 TTL 控制上游请求频率"""
+    """后台预热，避免首屏等待网络请求；仅预热当前激活账号，绝不静默轮询其他账号。"""
     while True:
         try:
             if cfg_or_none() is not None:

@@ -33,7 +33,7 @@ jobs:
       - name: Run syntax check and regression tests
         shell: pwsh
         run: |
-          python -B -m py_compile auth_manager.py boost.py creality_checkin.py lottery.py watch_goods.py ui_server.py
+          python -B -m py_compile account_store.py auth_manager.py boost.py creality_checkin.py lottery.py watch_goods.py ui_server.py
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           Get-ChildItem tests/*.py | Sort-Object Name | ForEach-Object {
             Write-Host "Running $($_.FullName)"
@@ -64,6 +64,7 @@ jobs:
           }
 
           $files = @(
+            "account_store.py",
             "auth_manager.py",
             "boost.py",
             "creality_checkin.py",
@@ -95,13 +96,13 @@ jobs:
           try {
             & $pyExe -B -c '
           import os
-          import auth_manager, boost, creality_checkin, lottery, watch_goods, ui_server
+          import account_store, auth_manager, boost, creality_checkin, lottery, watch_goods, ui_server
           root = os.environ["STAGE_ROOT"]
           assert os.path.normcase(ui_server.__file__).startswith(os.path.normcase(root)), ui_server.__file__
           got = os.path.normcase(ui_server.resolve_pythonw(root))
           exp = os.path.normcase(os.path.join(root, "runtime", "pythonw.exe"))
           assert got == exp, f"unexpected resolve_pythonw: {got} != {exp}"
-          for forbidden in ("config.json", "goods_watch.json", "watch_state.json", "watch.log", "signin.log"):
+          for forbidden in ("accounts", "config.json", "goods_watch.json", "watch_state.json", "watch.log", "signin.log"):
               assert not os.path.exists(os.path.join(root, forbidden)), f"forbidden file: {forbidden}"
           print("Portable smoke test OK:", got)
           '
