@@ -1641,6 +1641,142 @@
     font-size:11.5px;
     color:#cfe4fb;
   }
+  .account-select{
+    background:var(--surface-2);
+    border:1px solid var(--line-strong);
+    border-radius:var(--r-sm);
+    color:var(--text);
+    font-family:var(--font-mono);
+    font-size:12px;
+    padding:5px 9px;
+    max-width:170px;
+    outline:none;
+    cursor:pointer;
+  }
+  .account-select:focus{border-color:var(--cyan)}
+  .account-select[hidden]{display:none}
+  .modal-card.account-modal-card{max-width:620px}
+  .acct-quota-bar{
+    display:flex;
+    align-items:center;
+    justify-content:space-between;
+    gap:10px;
+    flex-wrap:wrap;
+    margin:10px 0 12px;
+    padding:9px 12px;
+    border-radius:var(--r-sm);
+    background:rgba(14, 165, 233, 0.08);
+    border:1px solid rgba(56, 189, 248, 0.22);
+    font-size:12px;
+    color:#cbd5e1;
+  }
+  .acct-quota-bar b{color:var(--cyan); font-family:var(--font-mono)}
+  .acct-list{
+    display:flex;
+    flex-direction:column;
+    gap:10px;
+    max-height:54vh;
+    overflow-y:auto;
+    margin-bottom:16px;
+    padding-right:2px;
+  }
+  .acct-row{
+    display:flex;
+    flex-direction:column;
+    gap:9px;
+    padding:12px 14px;
+    border-radius:var(--r-md);
+    background:rgba(8, 13, 25, 0.84);
+    border:1px solid var(--line);
+    transition:border-color .16s var(--ease);
+  }
+  .acct-row.active{
+    border-color:var(--cyan-line);
+    background:rgba(14, 24, 44, 0.92);
+  }
+  .acct-top{
+    display:flex;
+    align-items:flex-start;
+    justify-content:space-between;
+    gap:10px;
+    flex-wrap:wrap;
+  }
+  .acct-title-line{
+    display:flex;
+    align-items:center;
+    gap:7px;
+    flex-wrap:wrap;
+  }
+  .acct-name{font-weight:700; color:#fff; font-size:13.5px}
+  .acct-uid{font-family:var(--font-mono); font-size:11.5px; color:var(--muted)}
+  .acct-meta{font-size:12px; color:var(--muted); margin-top:2px}
+  .acct-bottom{
+    display:flex;
+    align-items:center;
+    justify-content:space-between;
+    gap:10px;
+    flex-wrap:wrap;
+  }
+  .acct-toggles{
+    display:flex;
+    align-items:center;
+    gap:12px;
+    flex-wrap:wrap;
+    font-size:12px;
+    color:#cbd5e1;
+  }
+  .acct-toggle{
+    display:inline-flex;
+    align-items:center;
+    gap:5px;
+    cursor:pointer;
+    user-select:none;
+  }
+  .acct-toggle input{accent-color:var(--cyan); cursor:pointer}
+  .acct-actions{display:flex; align-items:center; gap:6px; flex-wrap:wrap}
+  .acct-rename-row{
+    display:flex;
+    align-items:center;
+    gap:6px;
+    flex-wrap:wrap;
+  }
+  .acct-rename-row input{
+    flex:1 1 160px;
+    min-width:140px;
+    background:var(--field);
+    border:1px solid var(--line-strong);
+    border-radius:var(--r-xs);
+    color:var(--text);
+    font-size:12px;
+    padding:5px 8px;
+    outline:none;
+  }
+  .acct-rename-row input:focus{border-color:var(--cyan)}
+  .auth-label-box{
+    margin-bottom:12px;
+    text-align:left;
+  }
+  .auth-other-accounts{
+    margin-top:12px;
+    padding:10px 12px;
+    border-radius:var(--r-sm);
+    background:rgba(15, 23, 42, 0.72);
+    border:1px solid var(--line);
+    text-align:left;
+  }
+  .auth-other-title{font-size:12px; color:var(--muted); margin-bottom:8px}
+  .auth-other-btns{display:flex; gap:7px; flex-wrap:wrap}
+  .card-multi-hint{
+    margin:10px 0 2px;
+    padding:8px 11px;
+    border-radius:var(--r-sm);
+    background:rgba(56, 189, 248, 0.07);
+    border:1px solid rgba(56, 189, 248, 0.18);
+    font-size:12px;
+    color:#cbd5e1;
+    line-height:1.45;
+  }
+  .card-multi-hint[hidden]{display:none}
   .banner-actions{margin-left:auto; flex:0 0 auto}
 
   @media (max-width:600px){
@@ -1704,6 +1840,11 @@
       </div>
     </div>
 
+    <div class="auth-label-box" id="authLabelBox">
+      <label class="auth-field-label" for="inputAccountLabel">账号备注（可选，最多 24 字，便于区分主号 / 家人号）</label>
+      <input class="auth-input" type="text" id="inputAccountLabel" maxlength="24" autocomplete="off" placeholder="例如：主号 / 家人号">
+    </div>
+
     <div class="auth-primary-box">
       <button type="button" class="primary auth-btn-lg" id="btnBrowserLogin">
         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M15 3h4a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2h-4"/><polyline points="10 17 15 12 10 7"/><line x1="15" y1="12" x2="3" y2="12"/></svg>
@@ -1722,8 +1863,13 @@
     </div>
 
     <div class="auth-switch-actions" id="authSwitchActions" hidden>
-      <button type="button" class="sm ghost" id="btnAuthLogout">退出当前账号</button>
+      <button type="button" class="sm ghost" id="btnAuthLogout">移除当前账号</button>
       <button type="button" class="sm" id="btnAuthBack">返回控制台</button>
+    </div>
+
+    <div class="auth-other-accounts" id="authOtherAccounts" hidden>
+      <div class="auth-other-title">或直接切换到其他已保存的正常账号：</div>
+      <div class="auth-other-btns" id="authOtherBtns"></div>
     </div>
 
     <details class="auth-manual" id="manualLoginBox">
@@ -1748,7 +1894,7 @@
     </details>
 
     <div class="auth-foot">
-      <span>凭证仅保存在本机 <code>config.json</code>，不上传第三方服务器</span>
+      <span>凭证仅按账号隔离保存在本机 <code>accounts/</code> 目录，不上传第三方服务器</span>
       <button type="button" class="sm ghost" id="btnAuthStop">停止面板</button>
     </div>
   </div>
@@ -1797,8 +1943,9 @@
     </div>
     <div class="meta-controls">
       <span class="sync-chip" id="updated">同步中…</span>
-      <button type="button" class="sm ghost account-chip" id="btnAccount" title="切换或重新登录创想云账号">切换账号</button>
-      <button type="button" class="sm ghost" id="btnLogoutTop" title="退出登录并自动删除本地凭证、监控配置、状态与运行日志">退出登录</button>
+      <select class="account-select" id="quickAccountSelect" hidden aria-label="快速切换账号"></select>
+      <button type="button" class="sm ghost account-chip" id="btnAccount" title="管理与切换隔离账号">账号管理</button>
+      <button type="button" class="sm ghost" id="btnLogoutTop" title="移除当前账号并删除其本地凭证、监控配置、状态与日志">移除账号</button>
       <button type="button" class="switch on" id="autoWrap" role="switch" aria-checked="true">
         <span class="track"></span><span>自动刷新</span>
       </button>
@@ -1891,6 +2038,8 @@
         <div class="kv"><span class="k">下次执行</span><span class="v dim" id="signNext">—</span></div>
       </div>
 
+      <div class="card-multi-hint" id="signMultiHint" hidden></div>
+
       <div class="schedule-box">
         <div class="label-col">
           <span class="title">每日定时触发</span>
@@ -1938,6 +2087,8 @@
           <span class="v" id="watchBackoff">—</span>
         </div>
       </div>
+
+      <div class="card-multi-hint" id="watchMultiHint" hidden></div>
 
       <div class="autobuy-strip">
         <div class="autobuy-top">
@@ -2192,6 +2343,29 @@
   </div>
 </div>
 
+<div class="modal-backdrop" id="accountModal" role="dialog" aria-modal="true" aria-labelledby="acctModalTitle">
+  <div class="modal-card account-modal-card">
+    <div class="modal-head">
+      <div class="modal-badge info">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M17 21v-2a4 4 0 0 0-4-4H5a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M23 21v-2a4 4 0 0 0-3-3.87"/><path d="M16 3.13a4 4 0 0 1 0 7.75"/></svg>
+      </div>
+      <div>
+        <h3 class="modal-title" id="acctModalTitle">多账号隔离管理</h3>
+        <div class="modal-sub">面板同一时刻仅展示与操作当前选中账号；后台自动签到与单通道商品监控独立生效</div>
+      </div>
+    </div>
+    <div class="acct-quota-bar">
+      <span id="acctQuotaText">已添加 0 / 5 个隔离账号</span>
+      <span class="dim">单通道共享监控 · 错峰随机签到 · 独立凭证与地址</span>
+    </div>
+    <div class="acct-list" id="acctList"></div>
+    <div class="modal-actions" style="justify-content:space-between; flex-wrap:wrap">
+      <button type="button" class="primary sm" id="btnAddAccount">+ 添加隔离账号</button>
+      <button type="button" class="ghost sm" id="acctClose">关闭</button>
+    </div>
+  </div>
+</div>
+
 <div id="overlay" role="dialog" aria-modal="true" aria-labelledby="ov-title">
   <div class="ov-card">
     <div class="ov-title" id="ov-title">面板已停止</div>
@@ -2206,7 +2380,14 @@ let autoRefresh = true,
     autoRefreshTimer = null,
     authPollTimer = null,
     authSwitchMode = false,
+    authGateMode = 'no_config',
+    currentAccountId = '',
+    currentAccountLabel = '',
     currentUidMasked = '',
+    accountsList = [],
+    maxAccounts = 5,
+    editingAccountId = '',
+    accountModalBusy = false,
     busy = false,
     saving = false,
     notifyEnabled = true,
@@ -2363,8 +2544,16 @@ document.addEventListener('keydown', e => {
   if(e.key === 'Escape'){
     if($('confirmModal').classList.contains('show')) closeConfirm(false);
     else if($('addressModal').classList.contains('show')) closeAddressModal();
+    else if($('accountModal').classList.contains('show')) closeAccountModal();
   }
 });
+
+const ACCOUNT_SCOPED_ACTIONS = new Set([
+  'signin', 'lottery_start', 'lottery_stop', 'boost_start', 'boost_stop',
+  'toggle_target_autobuy', 'toggle_all_autobuy', 'toggle_auto_buy',
+  'add_target', 'remove_target', 'toggle_notify', 'test_notify',
+  'buy_goods', 'set_buy_address', 'refresh_addresses'
+]);
 
 async function api(path, opt){
   const r = await fetch(path, opt);
@@ -2373,12 +2562,22 @@ async function api(path, opt){
 }
 
 async function act(action, extra, options){
+  const body = Object.assign({action}, extra || {});
+  if(ACCOUNT_SCOPED_ACTIONS.has(action) && currentAccountId && !body.account_id){
+    body.account_id = currentAccountId;
+  }
   const r = await api('/api/action', {
     method:'POST',
     headers:Object.assign({'Content-Type':'application/json'}, options && options.headers),
-    body: JSON.stringify(Object.assign({action}, extra || {}))
+    body: JSON.stringify(body)
   });
   toast(r.msg || (r.ok ? '操作完成' : '操作失败'), r.ok ? 'ok' : 'err');
+  if(r.code === 'account_mismatch'){
+    await load();
+    syncLotteryJob();
+    syncBoostJob();
+    return r;
+  }
   if(r.ok) setTimeout(load, 550);
   return r;
 }
@@ -2426,13 +2625,15 @@ const LOTTERY_SOURCE_LABELS = {checkin: '签到福利抽奖', boost: '助力抽�
 const LOTTERY_HELP_CHECKIN = '默认采用拟人节奏（每次间隔 5–9 秒随机，覆盖前端开奖动画耗时）；勾选「去除动画时长（更快）」将以约 0.8 秒/次抽取但风控风险更高。单次最多 100 次，不会随签到或重启自动消耗；异常即停且不自动重试，停止操作可随时生效。';
 const LOTTERY_HELP_BOOST = '助力获取的抽奖次数仅可用于助力抽奖，不与签到获得的次数混用。抽取节奏、风控提示与停止规则和签到抽奖一致；不会随助力自动消耗，需手动确认后才会抽取。';
 function lotteryJobForView(){
-  // 抽奖任务全局只允许一个；仅在对应来源标签页展示其进度与结果。
+  // 抽奖任务全局只允许一个；仅在当前账号且对应来源标签页展示其进度与结果。
+  if(lotteryJob.is_current_account === false) return {};
   return (lotteryJob.source || 'checkin') === lotterySource ? lotteryJob : {};
 }
 function fmtTimes(value){ return value == null ? '—' : value; }
 function updateLotteryControls(){
   const running = !!lotteryJob.running;
-  const mine = running && (lotteryJob.source || 'checkin') === lotterySource;
+  const otherAccountRunning = running && lotteryJob.is_current_account === false;
+  const mine = running && !otherAccountRunning && (lotteryJob.source || 'checkin') === lotterySource;
   const pending = lotteryStarting || !!lotteryPendingGrant;
   const hasGrant = !!(lotteryPendingGrant || lotteryGrant);
   const times = Number(lotteryData.times);
@@ -2542,6 +2743,16 @@ function selectLotterySource(source){
   applyLotterySource();
 }
 function renderLotteryJobView(){
+  if(lotteryJob.running && lotteryJob.is_current_account === false){
+    const requested = Number(lotteryJob.requested) || 0;
+    const completed = Number(lotteryJob.completed) || 0;
+    const who = lotteryJob.account_label || lotteryJob.account_id || '其他账号';
+    $('lotteryProgress').hidden = false;
+    $('lotteryJobNums').textContent = `${completed} / ${requested}`;
+    $('lotteryProgressBar').style.width = requested ? `${Math.min(100, completed / requested * 100)}%` : '0%';
+    $('lotteryJobText').textContent = `账号「${who}」正在批量抽奖中，同一时刻仅允许单账号运行`;
+    return;
+  }
   const runningOther = !!lotteryJob.running && (lotteryJob.source || 'checkin') !== lotterySource;
   if(runningOther){
     const requested = Number(lotteryJob.requested) || 0;
@@ -2694,12 +2905,13 @@ function fmtCouponExpire(ts){
 }
 function updateBoostControls(){
   const running = !!boostJob.running;
+  const otherAccountRunning = running && boostJob.is_current_account === false;
   const busy = running || boostStarting;
   const available = Number(boostData.available);
   $('boostCount').disabled = busy;
   $('boostAll').disabled = busy || !(available > 0);
   $('boostStart').disabled = busy || !(available > 0);
-  $('boostStop').hidden = !running;
+  $('boostStop').hidden = !running || otherAccountRunning;
   $('boostStop').disabled = !!boostJob.cancel_requested;
 }
 function renderBoostResults(){
@@ -2736,6 +2948,19 @@ function renderBoostNotice(){
 }
 function renderBoostJob(job){
   boostJob = job && typeof job === 'object' ? job : {};
+  if(boostJob.running && boostJob.is_current_account === false){
+    const requested = Number(boostJob.requested) || 0;
+    const completed = Number(boostJob.completed) || 0;
+    const who = boostJob.account_label || boostJob.account_id || '其他账号';
+    $('boostProgress').hidden = false;
+    $('boostJobNums').textContent = requested ? `${completed} / ${requested}` : `${completed}`;
+    $('boostProgressBar').style.width = requested ? `${Math.min(100, completed / requested * 100)}%` : '0%';
+    $('boostJobText').textContent = `账号「${who}」正在自动使用助力券，同一时刻仅允许单账号运行`;
+    $('boostResults').hidden = true;
+    $('boostNotice').hidden = true;
+    updateBoostControls();
+    return;
+  }
   const requested = Number(boostJob.requested) || 0;
   const completed = Number(boostJob.completed) || 0;
   const hasJob = !!(boostJob.running || requested > 0 || boostJob.error || boostJob.started_at);
@@ -3006,6 +3231,20 @@ async function handleTasksNoticeDismiss(){
 function render(d){
   $('updated').textContent = '同步于 ' + (d.now || '').slice(11);
 
+  if(d.accounts_summary && Array.isArray(d.accounts_summary.accounts)){
+    const prevId = currentAccountId;
+    const curId = (d.current_account && d.current_account.id) || '';
+    syncAccountsMeta(d.accounts_summary.accounts, curId, d.accounts_summary.max_accounts);
+    if(prevId && curId && prevId !== curId){
+      lotteryHistoryPage = 1;
+      lotteryGrant = null;
+      lotteryPendingGrant = null;
+      addrModalSelectedId = '';
+      syncLotteryJob();
+      syncBoostJob();
+    }
+  }
+
   const b = $('banner');
   if(d.sign && d.sign.error === 'token'){
     b.className = 'banner show';
@@ -3109,12 +3348,34 @@ function render(d){
   }
   $('signLog').innerHTML = fmtLogHtml(s.log || []);
 
+  const acctSum = d.accounts_summary || {};
+  const signHint = $('signMultiHint');
+  if(signHint){
+    if((acctSum.total || 0) > 1){
+      signHint.hidden = false;
+      signHint.textContent = `多账号自动签到：后台已启用 ${acctSum.signin_enabled_count || 0}/${acctSum.total} 个账号（随机顺序 + 3–12 分钟错峰依次签到）`;
+    } else {
+      signHint.hidden = true;
+    }
+  }
+
   // Watch panel
   $('watchInterval').textContent = `每 ${w.poll_interval || 180} 秒`;
   syncNotifyUi(w.notify_enabled !== false, !!w.use_popup);
   $('watchLast').textContent = w.lastCheck || w.lastRun || '—';
   $('watchNext').textContent = w.nextRun || '—';
   $('watchTaskState').textContent = w.taskState ? '任务 · ' + w.taskState : 'CrealityGoodsWatch';
+
+  const watchHint = $('watchMultiHint');
+  if(watchHint){
+    if((acctSum.total || 0) > 1){
+      watchHint.hidden = false;
+      const readerTxt = acctSum.watch_reader_label || '主账号';
+      watchHint.textContent = `单通道共享监控：使用「${readerTxt}」拉取商品目录（1x 请求频率），覆盖 ${acctSum.watch_enabled_count || 0} 个开启监控的账号`;
+    } else {
+      watchHint.hidden = true;
+    }
+  }
 
   const backoff = Number(w.backoff_remain || 0);
   if(backoff > 0){
@@ -3905,8 +4166,292 @@ function renderAuthSession(st){
   }
 }
 
+function syncAccountsMeta(list, activeId, maxAcc){
+  if(Array.isArray(list)) accountsList = list;
+  if(maxAcc) maxAccounts = Number(maxAcc) || 5;
+  if(activeId !== undefined && activeId !== null){
+    currentAccountId = String(activeId || '');
+  }
+  const cur = accountsList.find(a => a.id === currentAccountId) || accountsList.find(a => a.is_active) || null;
+  if(cur){
+    currentAccountId = cur.id;
+    currentAccountLabel = cur.label || '';
+    currentUidMasked = cur.uid_masked || currentUidMasked;
+  } else if(!accountsList.length && currentAccountId){
+    currentAccountId = '';
+    currentAccountLabel = '';
+  }
+  updateAccountChip();
+  renderQuickAccountSelect();
+}
+
 function updateAccountChip(){
-  $('btnAccount').textContent = currentUidMasked ? `账号 ${currentUidMasked} · 切换` : '切换账号';
+  const cur = accountsList.find(a => a.id === currentAccountId);
+  const name = cur ? (cur.label || cur.uid_masked || cur.id) : (currentAccountLabel || currentUidMasked);
+  const countBadge = accountsList.length > 0 ? ` (${accountsList.length}/${maxAccounts})` : '';
+  $('btnAccount').textContent = name ? `账号 ${name}${countBadge}` : '账号管理';
+}
+
+function renderQuickAccountSelect(){
+  const sel = $('quickAccountSelect');
+  if(!sel) return;
+  if(accountsList.length <= 1){
+    sel.hidden = true;
+    sel.innerHTML = '';
+    return;
+  }
+  sel.hidden = false;
+  sel.innerHTML = accountsList.map(a => {
+    const label = a.display_name || a.label || a.uid_masked || a.id;
+    return `<option value="${esc(a.id)}"${a.id === currentAccountId ? ' selected' : ''}>${esc(label)}</option>`;
+  }).join('');
+}
+
+async function switchToAccount(accountId){
+  const target = String(accountId || '').trim();
+  if(!target || target === currentAccountId) return;
+  try{
+    const r = await api('/api/action', {
+      method:'POST',
+      headers:{'Content-Type':'application/json'},
+      body: JSON.stringify({action:'account_switch', account_id: target})
+    });
+    if(!r.ok){
+      toast(r.msg || '切换账号失败', 'err');
+      renderQuickAccountSelect();
+      return;
+    }
+    currentAccountId = r.active_account_id || target;
+    currentAccountLabel = (r.account && r.account.label) || '';
+    currentUidMasked = (r.account && r.account.uid_masked) || '';
+    lotteryHistoryPage = 1;
+    lotteryGrant = null;
+    lotteryPendingGrant = null;
+    addrModalSelectedId = '';
+    goodsCache = [];
+    lastData = null;
+    closeAccountModal();
+    toast(r.msg || '已切换账号', 'ok');
+    if(!appReady){
+      const st = await api('/api/auth/status');
+      syncAccountsMeta(st.accounts, st.active_account_id, st.max_accounts);
+      if(st.authenticated){
+        enterMainUI(false);
+      } else {
+        showAuthGate(st.reason || 'expired', st);
+      }
+      return;
+    }
+    await load();
+    syncLotteryJob();
+    syncBoostJob();
+  }catch(e){
+    toast('切换账号失败：' + e.message, 'err');
+    renderQuickAccountSelect();
+  }
+}
+
+function closeAccountModal(){
+  editingAccountId = '';
+  $('accountModal').classList.remove('show');
+}
+
+function renderAccountModalList(){
+  const listEl = $('acctList');
+  const total = accountsList.length;
+  $('acctQuotaText').innerHTML = `已添加 <b>${total} / ${maxAccounts}</b> 个隔离账号`;
+  const addBtn = $('btnAddAccount');
+  addBtn.disabled = total >= maxAccounts;
+  addBtn.title = total >= maxAccounts ? `最多仅支持 ${maxAccounts} 个隔离账号，请先移除不再使用的账号` : '';
+
+  if(!total){
+    listEl.innerHTML = '<div class="empty-state">尚未添加任何创想云账号</div>';
+    return;
+  }
+
+  listEl.innerHTML = accountsList.map(a => {
+    const isActive = a.id === currentAccountId || a.is_active;
+    const isReader = !!a.is_watch_reader;
+    const title = a.label ? esc(a.label) : esc(a.uid_masked || a.id);
+    const uidSub = a.label ? `<span class="acct-uid">${esc(a.uid_masked || a.id)}</span>` : '';
+    const isEditing = editingAccountId === a.id;
+    const targetInfo = `监控 ${Number(a.target_count || 0)} 件（自动买 ${Number(a.auto_buy_count || 0)} 件）`;
+    return `
+      <div class="acct-row${isActive ? ' active' : ''}" data-acct-id="${esc(a.id)}">
+        <div class="acct-top">
+          <div>
+            <div class="acct-title-line">
+              <span class="acct-name">${title}</span>
+              ${uidSub}
+              ${isActive ? '<span class="pill ok">当前视图</span>' : ''}
+              ${isReader ? '<span class="pill info">主监控通道</span>' : ''}
+            </div>
+            <div class="acct-meta">${esc(targetInfo)}${a.has_credentials === false ? ' · <span style="color:var(--bad-fg)">凭证缺失</span>' : ''}</div>
+          </div>
+          <div class="acct-actions">
+            ${!isActive ? `<button type="button" class="sm primary" data-acct-op="switch" data-id="${esc(a.id)}">切换</button>` : ''}
+            <button type="button" class="sm ghost" data-acct-op="rename" data-id="${esc(a.id)}">备注</button>
+            ${!isReader ? `<button type="button" class="sm ghost" data-acct-op="set-reader" data-id="${esc(a.id)}" title="设为单通道共享监控的主拉取账号">设为主通道</button>` : ''}
+            <button type="button" class="sm ghost" data-acct-op="relogin" data-id="${esc(a.id)}">更新凭证</button>
+            <button type="button" class="sm danger" data-acct-op="remove" data-id="${esc(a.id)}">移除</button>
+          </div>
+        </div>
+        ${isEditing ? `
+          <div class="acct-rename-row">
+            <input type="text" maxlength="24" class="acct-rename-input" data-id="${esc(a.id)}" value="${esc(a.label || '')}" placeholder="输入备注名（留空清除备注）">
+            <button type="button" class="sm emerald" data-acct-op="save-rename" data-id="${esc(a.id)}">保存</button>
+            <button type="button" class="sm ghost" data-acct-op="cancel-rename" data-id="${esc(a.id)}">取消</button>
+          </div>
+        ` : ''}
+        <div class="acct-bottom">
+          <div class="acct-toggles">
+            <label class="acct-toggle">
+              <input type="checkbox" data-acct-toggle="signin" data-id="${esc(a.id)}"${a.signin_enabled !== false ? ' checked' : ''}>
+              <span>参与每日自动签到</span>
+            </label>
+            <label class="acct-toggle">
+              <input type="checkbox" data-acct-toggle="watch" data-id="${esc(a.id)}"${a.watch_enabled !== false ? ' checked' : ''}>
+              <span>参与商品库存监控</span>
+            </label>
+          </div>
+        </div>
+      </div>`;
+  }).join('');
+}
+
+async function openAccountModal(){
+  editingAccountId = '';
+  $('accountModal').classList.add('show');
+  try{
+    const pack = await api('/api/accounts');
+    syncAccountsMeta(pack.accounts || [], pack.active_account_id, pack.max_accounts);
+  }catch(e){
+    toast('读取账号列表失败：' + e.message, 'err');
+  }
+  renderAccountModalList();
+}
+
+$('acctClose').onclick = closeAccountModal;
+$('accountModal').addEventListener('click', e => {
+  if(e.target === $('accountModal')) closeAccountModal();
+});
+$('btnAddAccount').onclick = () => {
+  if(accountsList.length >= maxAccounts){
+    toast(`已达到最多 ${maxAccounts} 个隔离账号上限`, 'err');
+    return;
+  }
+  closeAccountModal();
+  openLoginGate('add');
+};
+$('quickAccountSelect').addEventListener('change', e => {
+  switchToAccount(e.target.value);
+});
+$('acctList').addEventListener('click', async e => {
+  const btn = e.target.closest('[data-acct-op]');
+  if(!btn || accountModalBusy) return;
+  const op = btn.dataset.acctOp;
+  const id = btn.dataset.id;
+  const meta = accountsList.find(a => a.id === id);
+  if(op === 'switch'){
+    await switchToAccount(id);
+  } else if(op === 'rename'){
+    editingAccountId = id;
+    renderAccountModalList();
+    const inp = $('acctList').querySelector('.acct-rename-input');
+    if(inp){ inp.focus(); inp.select(); }
+  } else if(op === 'cancel-rename'){
+    editingAccountId = '';
+    renderAccountModalList();
+  } else if(op === 'save-rename'){
+    const inp = $('acctList').querySelector(`.acct-rename-input[data-id="${CSS.escape(id)}"]`);
+    const label = inp ? inp.value.trim() : '';
+    accountModalBusy = true;
+    try{
+      const r = await api('/api/action', {
+        method:'POST',
+        headers:{'Content-Type':'application/json'},
+        body: JSON.stringify({action:'account_update', account_id: id, label})
+      });
+      toast(r.msg || (r.ok ? '已更新备注' : '更新失败'), r.ok ? 'ok' : 'err');
+      if(r.ok && r.accounts){
+        editingAccountId = '';
+        syncAccountsMeta(r.accounts.accounts, r.accounts.active_account_id, r.accounts.max_accounts);
+        renderAccountModalList();
+        if(appReady) load();
+      }
+    }finally{ accountModalBusy = false; }
+  } else if(op === 'set-reader'){
+    accountModalBusy = true;
+    try{
+      const r = await api('/api/action', {
+        method:'POST',
+        headers:{'Content-Type':'application/json'},
+        body: JSON.stringify({action:'account_update', account_id: id, set_watch_reader: true})
+      });
+      toast(r.msg || (r.ok ? '已设为主监控通道' : '设置失败'), r.ok ? 'ok' : 'err');
+      if(r.ok && r.accounts){
+        syncAccountsMeta(r.accounts.accounts, r.accounts.active_account_id, r.accounts.max_accounts);
+        renderAccountModalList();
+        if(appReady) load();
+      }
+    }finally{ accountModalBusy = false; }
+  } else if(op === 'relogin'){
+    if(id !== currentAccountId) await switchToAccount(id);
+    else closeAccountModal();
+    openLoginGate('switch');
+  } else if(op === 'remove'){
+    closeAccountModal();
+    await handleRemoveAccount(id, meta ? (meta.display_name || meta.uid_masked || id) : id);
+  }
+});
+$('acctList').addEventListener('change', async e => {
+  const chk = e.target.closest('[data-acct-toggle]');
+  if(!chk) return;
+  const id = chk.dataset.id;
+  const kind = chk.dataset.acctToggle;
+  const body = {action:'account_update', account_id: id};
+  if(kind === 'signin') body.signin_enabled = !!chk.checked;
+  if(kind === 'watch') body.watch_enabled = !!chk.checked;
+  try{
+    const r = await api('/api/action', {
+      method:'POST',
+      headers:{'Content-Type':'application/json'},
+      body: JSON.stringify(body)
+    });
+    toast(r.msg || (r.ok ? '已更新' : '更新失败'), r.ok ? 'ok' : 'err');
+    if(r.ok && r.accounts){
+      syncAccountsMeta(r.accounts.accounts, r.accounts.active_account_id, r.accounts.max_accounts);
+      renderAccountModalList();
+      if(appReady) load();
+    } else {
+      chk.checked = !chk.checked;
+    }
+  }catch(err){
+    chk.checked = !chk.checked;
+    toast('更新失败：' + err.message, 'err');
+  }
+});
+
+function renderAuthOtherAccounts(){
+  const wrap = $('authOtherAccounts');
+  const btns = $('authOtherBtns');
+  if(!wrap || !btns) return;
+  const others = accountsList.filter(a => a.id !== currentAccountId);
+  if(authGateMode !== 'expired' || !others.length){
+    wrap.hidden = true;
+    btns.innerHTML = '';
+    return;
+  }
+  wrap.hidden = false;
+  btns.innerHTML = others.map(a =>
+    `<button type="button" class="sm" data-switch-uid="${esc(a.id)}">切换到 ${esc(a.display_name || a.uid_masked || a.id)}</button>`
+  ).join('');
+}
+if($('authOtherBtns')){
+  $('authOtherBtns').addEventListener('click', e => {
+    const btn = e.target.closest('[data-switch-uid]');
+    if(btn) switchToAccount(btn.dataset.switchUid);
+  });
 }
 
 function showAuthGate(mode, statusData){
@@ -3917,29 +4462,41 @@ function showAuthGate(mode, statusData){
   lotteryPollTimer = null;
   clearTimeout(boostPollTimer);
   boostPollTimer = null;
-  authSwitchMode = mode === 'switch';
+  authGateMode = mode || 'no_config';
+  authSwitchMode = authGateMode === 'switch' || authGateMode === 'add';
   appReady = false;
   $('appMain').hidden = true;
   $('authGate').hidden = false;
 
   const badge = $('authReasonBadge');
-  if(mode === 'expired'){
+  const labelBox = $('authLabelBox');
+  if(authGateMode === 'expired'){
     badge.textContent = '凭证已失效';
     badge.className = 'auth-reason warn';
-    $('authSubtitle').textContent = '当前账户登录凭证已失效，请重新登录 crealitycloud.cn，完成后将自动返回主控制台。';
-  } else if(mode === 'switch'){
-    badge.textContent = '切换账户';
+    $('authSubtitle').textContent = `当前账号 ${currentAccountLabel || currentUidMasked || ''} 登录凭证已失效，请重新登录 crealitycloud.cn 刷新凭证，或切换至其他已保存账号。`;
+    if(labelBox) labelBox.hidden = true;
+  } else if(authGateMode === 'add'){
+    badge.textContent = `添加隔离账号 (${accountsList.length}/${maxAccounts})`;
+    badge.className = 'auth-reason';
+    $('authSubtitle').textContent = '新账号将保存在独立隔离目录中（独立设备 ID、监控目标与收货地址），最多支持 5 个个人/家庭账号。';
+    if(labelBox) labelBox.hidden = false;
+  } else if(authGateMode === 'switch'){
+    badge.textContent = '刷新当前账号凭证';
     badge.className = 'auth-reason';
     $('authSubtitle').textContent = currentUidMasked
-      ? `当前已登录账户 ${currentUidMasked}，您可以登录新账户替换当前配置或退出登录。`
-      : '您可以重新登录 crealitycloud.cn 以切换或刷新账户凭证。';
+      ? `当前账号 ${currentAccountLabel ? currentAccountLabel + ' (' + currentUidMasked + ')' : currentUidMasked}，您可以重新登录更新凭证，或登录新账号添加至隔离列表。`
+      : '您可以重新登录 crealitycloud.cn 以更新或添加账户凭证。';
+    if(labelBox) labelBox.hidden = false;
   } else {
     badge.textContent = '首次使用引导';
     badge.className = 'auth-reason';
     $('authSubtitle').textContent = '首次打开请先登录您的 crealitycloud.cn 账户，登录完成后将自动保存本地凭证并跳转到主控制台。';
+    if(labelBox) labelBox.hidden = false;
   }
 
   $('authSwitchActions').hidden = !authSwitchMode;
+  if($('btnAuthLogout')) $('btnAuthLogout').hidden = authGateMode === 'add' || !currentAccountId;
+  renderAuthOtherAccounts();
   if(statusData) renderAuthSession(statusData);
   window.scrollTo({top: 0, behavior: 'auto'});
 }
@@ -3952,6 +4509,7 @@ function enterMainUI(justLoggedIn){
   $('authGate').hidden = true;
   $('appMain').hidden = false;
   updateAccountChip();
+  renderQuickAccountSelect();
   window.scrollTo({top: 0, behavior: 'auto'});
 
   load();
@@ -3968,6 +4526,7 @@ async function pollAuthStatus(){
   clearTimeout(authPollTimer);
   try{
     const st = await api('/api/auth/status');
+    syncAccountsMeta(st.accounts, st.active_account_id, st.max_accounts);
     if(st.uid_masked) currentUidMasked = st.uid_masked;
     renderAuthSession(st);
     const sessState = (st.session || {}).state;
@@ -3976,6 +4535,7 @@ async function pollAuthStatus(){
       : (st.authenticated === true || sessState === 'succeeded');
     if(done){
       setAuthLive('ok', '登录成功！正在自动进入主控制界面…', false);
+      if($('inputAccountLabel')) $('inputAccountLabel').value = '';
       setTimeout(() => enterMainUI(true), 600);
       return;
     }
@@ -3988,8 +4548,10 @@ async function pollAuthStatus(){
 }
 
 async function openLoginGate(mode){
+  if($('inputAccountLabel')) $('inputAccountLabel').value = '';
   try{
     const st = await api('/api/auth/status');
+    syncAccountsMeta(st.accounts, st.active_account_id, st.max_accounts);
     if(st.uid_masked) currentUidMasked = st.uid_masked;
     showAuthGate(mode, st);
     if(ACTIVE_LOGIN_STATES.has((st.session || {}).state)){
@@ -4000,27 +4562,32 @@ async function openLoginGate(mode){
   }
 }
 
-$('btnAccount').onclick = () => openLoginGate('switch');
+$('btnAccount').onclick = openAccountModal;
 $('btnAuthBack').onclick = () => enterMainUI(false);
 
-async function handleLogout(){
+async function handleRemoveAccount(targetId, displayLabel){
+  const aid = String(targetId || currentAccountId || '').trim();
+  const isLast = accountsList.length <= 1;
+  const labelText = displayLabel || currentAccountLabel || currentUidMasked || '当前账号';
   const t = lastTasksInfo || {};
   const sign = t.sign || {}, watch = t.watch || {};
   const hasAnyTasks = !!(t.supported && (sign.exists === true || watch.exists === true));
   const hasCurrentDirTasks = !!(t.supported && ((sign.exists && sign.matches_current_dir) || (watch.exists && watch.matches_current_dir)));
   const ok = await confirmModal({
-    title: '退出登录并清理本地数据',
-    subtitle: '将自动删除本地保存的账号凭证、监控配置、运行状态与日志。',
+    title: `移除账号「${labelText}」并清理数据`,
+    subtitle: isLast
+      ? '这是最后一个账号，移除后将回到登录引导页。'
+      : '仅删除该账号的隔离目录，其余账号不受影响。',
     items: [
-      '删除 config.json（登录凭证与设备 ID）、goods_watch.json（监控商品与收货地址 ID）',
-      '删除 watch_state.json、signin.log、watch.log 及临时登录浏览器目录',
-      '退出后自动签到、库存监控和批量抽奖将暂停，直至重新登录'
+      '删除该账号独立的 config.json（凭证与设备 ID）与 goods_watch.json（监控目标与收货地址 ID）',
+      '删除该账号的 watch_state.json、signin.log 与 watch.log',
+      isLast ? '移除后自动签到、库存监控与抽奖将暂停，直至重新登录' : '移除后将自动切换到下一个已保存账号'
     ],
-    confirmText: '确认退出并清理',
+    confirmText: '确认移除',
     tone: 'danger',
     checkbox: hasAnyTasks ? {
       label: '同时清除本机 Windows 计划任务（CrealityDailySignin / CrealityGoodsWatch）',
-      checked: hasCurrentDirTasks
+      checked: isLast && hasCurrentDirTasks
     } : null
   });
   if(!ok) return;
@@ -4029,19 +4596,30 @@ async function handleLogout(){
     const r = await api('/api/action', {
       method:'POST',
       headers:{'Content-Type':'application/json'},
-      body: JSON.stringify({action:'auth_logout', remove_tasks})
+      body: JSON.stringify(aid ? {action:'account_remove', account_id: aid, remove_tasks} : {action:'auth_logout', remove_tasks})
     });
     if(r.ok){
-      currentUidMasked = '';
-      clearInterval(autoRefreshTimer);
-      autoRefreshTimer = null;
-      toast(r.msg || '已退出登录并清理本地账户数据', 'ok');
+      toast(r.msg || '已移除账号并清理本地账户数据', 'ok');
       const st = await api('/api/auth/status');
-      showAuthGate('no_config', st);
+      syncAccountsMeta(st.accounts, st.active_account_id, st.max_accounts);
+      if(st.authenticated){
+        enterMainUI(false);
+      } else {
+        currentUidMasked = '';
+        clearInterval(autoRefreshTimer);
+        autoRefreshTimer = null;
+        showAuthGate(st.reason || 'no_config', st);
+      }
+    } else {
+      toast(r.msg || '移除失败', 'err');
     }
   }catch(e){
-    toast('退出失败：' + e.message, 'err');
+    toast('移除失败：' + e.message, 'err');
   }
+}
+
+async function handleLogout(){
+  return handleRemoveAccount(currentAccountId, currentAccountLabel || currentUidMasked);
 }
 
 $('btnLogoutTop').onclick = handleLogout;
@@ -4049,8 +4627,9 @@ $('btnAuthLogout').onclick = handleLogout;
 
 $('btnBrowserLogin').onclick = async () => {
   const btn = $('btnBrowserLogin');
-  const label = btn.querySelector('span');
-  const recalling = label && label.textContent === '切换到已打开的登录窗口';
+  const labelSpan = btn.querySelector('span');
+  const recalling = labelSpan && labelSpan.textContent === '切换到已打开的登录窗口';
+  const accountLabel = $('inputAccountLabel') ? $('inputAccountLabel').value.trim() : '';
   btn.disabled = true;
   if(!recalling){
     setAuthLive('loading', '正在启动浏览器登录窗口…', false);
@@ -4059,7 +4638,7 @@ $('btnBrowserLogin').onclick = async () => {
     const r = await api('/api/action', {
       method:'POST',
       headers:{'Content-Type':'application/json'},
-      body: JSON.stringify({action:'auth_start_browser'})
+      body: JSON.stringify({action:'auth_start_browser', label: accountLabel})
     });
     if(r.session) renderAuthSession({session: r.session});
     if(r.ok){
@@ -4094,6 +4673,7 @@ $('btnManualLogin').onclick = async () => {
   const raw_cookie = $('inputRawCookie').value.trim();
   const model_token = $('inputToken').value.trim();
   const model_user_id = $('inputUid').value.trim();
+  const accountLabel = $('inputAccountLabel') ? $('inputAccountLabel').value.trim() : '';
   if(!raw_cookie && (!model_token || !model_user_id)){
     toast('请粘贴 document.cookie 或同时填写 model_token 与 model_user_id', 'err');
     return;
@@ -4104,14 +4684,18 @@ $('btnManualLogin').onclick = async () => {
     const r = await api('/api/action', {
       method:'POST',
       headers:{'Content-Type':'application/json'},
-      body: JSON.stringify({action:'auth_manual_login', raw_cookie, model_token, model_user_id})
+      body: JSON.stringify({action:'auth_manual_login', raw_cookie, model_token, model_user_id, label: accountLabel})
     });
     if(r.ok){
+      if(r.account_id) currentAccountId = r.account_id;
       currentUidMasked = r.uid_masked || currentUidMasked;
       $('inputRawCookie').value = '';
       $('inputToken').value = '';
       $('inputUid').value = '';
+      if($('inputAccountLabel')) $('inputAccountLabel').value = '';
       setAuthLive('ok', r.msg || '登录验证成功，正在进入控制台…', false);
+      const st = await api('/api/auth/status').catch(() => null);
+      if(st) syncAccountsMeta(st.accounts, st.active_account_id, st.max_accounts);
       setTimeout(() => enterMainUI(true), 500);
     } else {
       setAuthLive('err', r.msg || '凭证验证失败', false);
@@ -4129,6 +4713,7 @@ $('btnManualLogin').onclick = async () => {
 async function boot(){
   try{
     const st = await api('/api/auth/status');
+    syncAccountsMeta(st.accounts, st.active_account_id, st.max_accounts);
     if(st.uid_masked) currentUidMasked = st.uid_masked;
     if(st.authenticated){
       enterMainUI(false);

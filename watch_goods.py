@@ -558,12 +558,12 @@ def backoff_remaining(state):
     return max(0, int(b.get("pause_until") or 0) - int(time.time()))
 
 
-def clear_buy_disabled():
+def clear_buy_disabled(state_path=None):
     """清除旧版「成功兑换后全局停购」标记（面板开启任何商品自动购买时调用）"""
-    state = load_state()
+    state = load_state(state_path)
     if DISABLED_KEY in state:
         state.pop(DISABLED_KEY, None)
-        save_state(state)
+        save_state(state, state_path)
         return True
     return False
 
