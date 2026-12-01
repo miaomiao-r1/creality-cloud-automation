@@ -29,7 +29,16 @@ _tmp = tempfile.mkdtemp(prefix="wg_test_")
 wg.STATE_PATH = os.path.join(_tmp, "watch_state.json")
 wg.LOG_PATH = os.path.join(_tmp, "watch.log")
 notifies = []
-wg.notify = lambda title, body, url="": notifies.append(title) or True
+notify_records = []
+
+
+def _record_notify(title, body, url=""):
+    notifies.append(title)
+    notify_records.append((title, body))
+    return True
+
+
+wg.notify = _record_notify
 
 
 def fresh_state(**kv):
@@ -59,6 +68,14 @@ in_bounds = all(
 )
 check("±30% 抖动落在 [126, 234]", in_bounds)
 
+# 2b. 白天抖动下限：poll_interval=30、poll_jitter=0.5 不得被压到 15s
+wcfg_floor = {"poll_interval": 30, "poll_jitter": 0.5, "quiet_start": 0, "quiet_end": 0}
+floor_vals = [
+    wg.next_interval(wcfg_floor, now=time.mktime((2026, 11, 22, 12, 0, 0, 0, 0, -1)))[0]
+    for _ in range(80)
+]
+check("poll_interval=30/抖动0.5 下限不低于 30s", all(v >= 30.0 for v in floor_vals))
+
 # 3. schedule_next 写入 _next_check（夜间窗口已单独测试，这里固定为白天，避免测试随运行时刻漂移）
 st = fresh_state()
 wg.schedule_next(st, dict(wcfg, quiet_start=0, quiet_end=0))
@@ -72,18 +89,42 @@ second = wg.note_failure(st, wcfg_b)
 check("第 1/2 次失败不进入暂停", not first[0] and not second[0])
 entered, pause = wg.note_failure(st, wcfg_b)
 check("第 3 次失败进入暂停 10 分钟", entered and pause == 10)
-check("暂停剩余时间 > 9 分钟", wg.backoff_remaining(st) > 9 * 60)
+# 实际暂停秒数叠加 [0.85, 1.25] 抖动，故用更宽的下限断言（10 分钟 * 0.85 = 510s > 480s）
+check("暂停剩余时间 > 8 分钟（含抖动下限）", wg.backoff_remaining(st) > 8 * 60)
+
+# 4b. immediate=True（HTTP 429 限流用）：首次即进入暂停，且 min_pause_seconds 生效
+st_imm = fresh_state()
+imm = wg.note_failure(st_imm, wcfg_b, immediate=True, min_pause_seconds=90)
+check("immediate=True 首次即进入暂停", imm[0] and imm[1] == 10)
+check("min_pause_seconds 生效（暂停不少于 90s）", wg.backoff_remaining(st_imm) >= 90)
+
+# 4c. 抖动下限：rand 固定 0.85 时，10 分钟暂停约 510 秒
+st_j = fresh_state()
+for _ in range(3):
+    wg.note_failure(st_j, wcfg_b, rand=lambda a, b: 0.85)
+check("抖动下限：10 分钟暂停不少于 8 分钟", wg.backoff_remaining(st_j) >= 8 * 60)
+
 wg.note_success(st)
 check("成功后清空退避", wg.backoff_remaining(st) == 0)
-# 暂停后继续失败（不经过成功）：回合时长按 2 倍递增
+check("episodes<=1 时成功后彻底复位", wg.BACKOFF_KEY not in st)
+
+# 暂停后继续失败（不经过成功复位）：回合时长按 2 倍递增
+st = fresh_state()
 for _ in range(3):
-    wg.note_failure(st, wcfg_b)
+    wg.note_failure(st, wcfg_b)   # episodes 0 -> 1，暂停 10 分钟
 for _ in range(2):
     wg.note_failure(st, wcfg_b)
-_, p2 = wg.note_failure(st, wcfg_b)
+_, p2 = wg.note_failure(st, wcfg_b)   # episodes 1 -> 2，暂停 20 分钟
 check("暂停后继续失败：第二个回合翻倍为 20 分钟", p2 == 20)
-# 成功复位后，回合时长回到基础值
+
+# 成功时 episodes 逐级衰减：两轮暂停后 episodes=2，单次成功只减为 1，需再次成功才彻底清零
+check("两轮暂停后 episodes=2", int(st[wg.BACKOFF_KEY].get("episodes")) == 2)
 wg.note_success(st)
+check("首次成功：episodes 由 2 衰减为 1 且清空暂停",
+      int(st[wg.BACKOFF_KEY].get("episodes")) == 1 and wg.backoff_remaining(st) == 0)
+wg.note_success(st)
+check("再次成功：episodes<=1 彻底复位（BACKOFF_KEY 移除）", wg.BACKOFF_KEY not in st)
+# 完全复位后再失败，回合时长回到基础 10 分钟
 round3 = [False, 0]
 for _ in range(3):
     round3 = wg.note_failure(st, wcfg_b)
@@ -138,6 +179,19 @@ check("连续 3 次失败后进入暂停", wg.backoff_remaining(st) > 0)
 check("进入暂停时发送通知", any("暂停" in t for t in notifies))
 st[wg.NEXT_CHECK_KEY] = 0
 check("暂停期内跳过本轮", wg.run_scheduled_cycle({}, wcfg_t, st) == "skip")
+
+# 7b. 目录接口 HTTP 429：首次即返回 ratelimit 并立即暂停（无需累计 3 次）
+notifies.clear()
+notify_records.clear()
+wg.call_api = lambda cfg, path, payload=None: {
+    "code": -1, "http_status": 429, "rate_limited": True, "retry_after": 120, "msg": "HTTP 429"}
+st = fresh_state()
+r429 = wg.run_scheduled_cycle({}, wcfg_t, st)
+check("目录接口 429 返回 ratelimit", r429 == "ratelimit")
+check("429 首次即进入暂停", wg.backoff_remaining(st) > 0)
+check("429 通知文案含「限流」与「暂停」",
+      any(("限流" in t and "暂停" in t) or ("限流" in b and "暂停" in b)
+          for t, b in notify_records))
 
 # 8. 自动购买：按商品独立开关（冷却 / 已兑换 / 日限 / 老配置兼容）
 TWO_GOODS = [
@@ -239,6 +293,100 @@ check("显式开启的单个商品不受旧停购标记影响", buy_log == ["tar
 # 8i. clear_buy_disabled 可清除旧标记
 wg.clear_buy_disabled()
 check("clear_buy_disabled 清除旧停购标记", wg.DISABLED_KEY not in wg.load_state())
+
+# 9. 风控/限流加固回归：日限降级、轮内地址复用、批内间隔、下单熔断
+today = time.strftime("%Y-%m-%d")
+
+# 9a. buy_daily_limit=0 降级为 10（而非无限下单）
+buy_log.clear()
+wg.call_api = fake_buy_flow
+st = state_in_stock()
+st["target-1"] = {"in_stock": True, "notified_at": int(time.time()) - 3600,
+                  "buy_attempts": 10, "buy_attempts_date": today}
+wg.run_scheduled_cycle({}, wcfg_with(True, False, buy_daily_limit=0), st)
+check("buy_daily_limit=0 降级为 10：达 10 次后不再下单", buy_log == [])
+
+# 9b. 同账号双商品：仅解析 1 次地址，两次下单之间有 [2.0, 5.0] 秒批内等待
+buy_log.clear()
+sleep_calls = []
+addr_calls = []
+
+
+def fake_batch(cfg, path, payload=None):
+    if path == wg.ADDR_API:
+        addr_calls.append(1)
+        return {"code": 0, "result": {"list": [{"id": "addr-1", "isDefault": 2}]}}
+    if path == wg.INFO_API:
+        return {"code": 0, "result": {"walletUserInfo": {"kwbeans": 9999}}}
+    if path == wg.BUY_API:
+        buy_log.append(payload.get("id"))
+        return {"code": 0, "msg": "ok"}
+    return {"code": 0, "result": {}}
+
+
+wg.call_api = fake_batch
+goods_map = {g["id"]: dict(g) for g in TWO_GOODS}
+wg.evaluate_account_watch(
+    {}, wcfg_with(True, True), state_in_stock(), goods_map,
+    sleep=lambda s: sleep_calls.append(s), rand=lambda a, b: 3.0,
+)
+check("同账号双商品仅解析一次地址（ADDR_API 1 次）", len(addr_calls) == 1)
+check("同账号双商品均下单", buy_log == ["target-1", "target-2"])
+check("双商品批内等待落在 [2.0, 5.0] 秒",
+      len(sleep_calls) == 1 and 2.0 <= sleep_calls[0] <= 5.0)
+
+# 9c. 下单风控拦截码：当日熔断、停止同轮后续商品、冷却期后不再重试
+buy_log.clear()
+notifies.clear()
+notify_records.clear()
+risk_state = state_in_stock()
+
+
+def fake_risk(cfg, path, payload=None):
+    if path == wg.ADDR_API:
+        return {"code": 0, "result": {"list": [{"id": "addr-1", "isDefault": 2}]}}
+    if path == wg.INFO_API:
+        return {"code": 0, "result": {"walletUserInfo": {"kwbeans": 9999}}}
+    if path == wg.BUY_API:
+        buy_log.append(payload.get("id"))
+        return {"code": 1, "msg": "操作过于频繁，请稍后再试"}
+    return {"code": 0, "result": {}}
+
+
+wg.call_api = fake_risk
+wg.evaluate_account_watch({}, wcfg_with(True, True), risk_state, {g["id"]: dict(g) for g in TWO_GOODS})
+check("下单风控拦截码写入当日熔断标记",
+      risk_state["target-1"].get(wg.BUY_BLOCKED_DATE_KEY) == today
+      and risk_state["target-1"].get(wg.BUY_BLOCKED_MSG_KEY))
+check("熔断后停止同轮后续商品下单", buy_log == ["target-1"])
+check("熔断发送暂停通知", any(("熔断" in t or "暂停" in t) or ("熔断" in b or "暂停" in b)
+                              for t, b in notify_records))
+buy_log.clear()
+wg.evaluate_account_watch({}, wcfg_with(True, False), risk_state, {g["id"]: dict(g) for g in TWO_GOODS})
+check("冷却期后已熔断商品不再重试", buy_log == [])
+
+# 9d. 下单接口 HTTP 429：同样触发当日熔断并停止后续商品
+buy_log.clear()
+notifies.clear()
+notify_records.clear()
+st429 = state_in_stock()
+
+
+def fake_risk_429(cfg, path, payload=None):
+    if path == wg.ADDR_API:
+        return {"code": 0, "result": {"list": [{"id": "addr-1", "isDefault": 2}]}}
+    if path == wg.INFO_API:
+        return {"code": 0, "result": {"walletUserInfo": {"kwbeans": 9999}}}
+    if path == wg.BUY_API:
+        buy_log.append(payload.get("id"))
+        return {"code": -1, "http_status": 429, "rate_limited": True, "msg": "HTTP 429"}
+    return {"code": 0, "result": {}}
+
+
+wg.call_api = fake_risk_429
+wg.evaluate_account_watch({}, wcfg_with(True, True), st429, {g["id"]: dict(g) for g in TWO_GOODS})
+check("下单 429 触发当日熔断", st429["target-1"].get(wg.BUY_BLOCKED_DATE_KEY) == today)
+check("下单 429 后停止同轮后续商品", buy_log == ["target-1"])
 
 print()
 if fails:
