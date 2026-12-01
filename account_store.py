@@ -412,6 +412,19 @@ def load_account_config(account_id, accounts_dir=None):
         return cfg
 
 
+def get_existing_device_id(uid, accounts_dir=None):
+    """只读获取指定账号已持久化的 device_id（缺失或无效返回空串，不触发迁移写入）。"""
+    with _store_lock:
+        try:
+            paths = account_paths(uid, accounts_dir)
+        except AccountStoreError:
+            return ""
+        cfg = _read_json_dict(paths["config"])
+        if not isinstance(cfg, dict):
+            return ""
+        return str(cfg.get("device_id") or "").strip()
+
+
 def upsert_account(
     token,
     uid,
@@ -420,13 +433,20 @@ def upsert_account(
     accounts_dir=None,
     example_path=None,
     watch_example_path=None,
+    device_id=None,
 ):
-    """新增或更新一个隔离账号配置；新账号数量受 MAX_ACCOUNTS 限制。"""
+    """新增或更新一个隔离账号配置；新账号数量受 MAX_ACCOUNTS 限制。
+
+    device_id：仅在该账号尚无已持久化的非空 device_id 时生效，
+    用于复用登录校验阶段生成的设备指纹，避免每次重新随机生成。
+    """
     with _store_lock:
         tok = str(token or "").strip()
         aid = sanitize_account_id(uid)
         if _is_placeholder(tok) or _is_placeholder(aid):
             raise AccountStoreError("凭证无效：缺少有效的 model_token 或 model_user_id")
+
+        preferred_device_id = str(device_id or "").strip()
 
         acc_dir = _resolve_accounts_dir(accounts_dir)
         reg = load_registry(acc_dir, auto_migrate=True)
@@ -450,7 +470,7 @@ def upsert_account(
         cfg["model_user_id"] = aid
         # 每个账号必须使用独立且持久化的 device_id，避免与其他账号共用指纹
         if not str(cfg.get("device_id") or "").strip():
-            cfg["device_id"] = str(uuid.uuid4())
+            cfg["device_id"] = preferred_device_id or str(uuid.uuid4())
         if "random_delay_minutes" not in cfg:
             cfg["random_delay_minutes"] = 15
         _atomic_write_json(paths["config"], cfg)

@@ -127,8 +127,12 @@ def _atomic_write_json(path, data):
     os.replace(tmp, path)
 
 
-def save_credentials(token, uid, config_path=None, example_path=None):
-    """原子保存登录凭证到 config.json，返回脱敏信息（绝不返回 token）。"""
+def save_credentials(token, uid, config_path=None, example_path=None, device_id=None):
+    """原子保存登录凭证到 config.json，返回脱敏信息（绝不返回 token）。
+
+    device_id：仅当目标配置尚无持久化的非空 device_id 时生效，
+    用于复用登录校验阶段的设备指纹，保持指纹稳定。
+    """
     target = config_path or cc.CONFIG_PATH
     example = example_path or os.path.join(BASE_DIR, "config.example.json")
 
@@ -141,7 +145,7 @@ def save_credentials(token, uid, config_path=None, example_path=None):
     cfg["model_token"] = str(token).strip()
     cfg["model_user_id"] = str(uid).strip()
     if not str(cfg.get("device_id") or "").strip():
-        cfg["device_id"] = str(uuid.uuid4())
+        cfg["device_id"] = str(device_id or "").strip() or str(uuid.uuid4())
     if "random_delay_minutes" not in cfg:
         cfg["random_delay_minutes"] = 15
 
@@ -212,22 +216,36 @@ def purge_local_data(config_path=None, watch_cfg_path=None, state_path=None,
     return {"removed": removed, "removed_temp_profiles": removed_temp}
 
 
-def verify_credentials(token, uid, api_caller):
-    """校验凭证是否能通过创想云接口鉴权。"""
+def verify_credentials(token, uid, api_caller, device_id=None):
+    """校验凭证是否能通过创想云接口鉴权。
+
+    device_id：传入非空值时复用该设备指纹，否则一次性生成，
+    并通过返回字典的 "device_id" 字段交给调用方持久化，保证指纹稳定。
+    """
+    dev_id = str(device_id or "").strip() or str(uuid.uuid4())
     cfg = {
         "model_token": str(token or "").strip(),
         "model_user_id": str(uid or "").strip(),
-        "device_id": str(uuid.uuid4()),
+        "device_id": dev_id,
     }
     res = api_caller(cfg, cc.API_CHECK)
     if not isinstance(res, dict):
-        return {"ok": False, "kind": "network", "msg": "无法连接创想云服务器，请检查网络"}
+        return {"ok": False, "kind": "network", "msg": "无法连接创想云服务器，请检查网络",
+                "device_id": dev_id}
     code = res.get("code")
     if code == cc.CODE_OK:
-        return {"ok": True, "uid": cfg["model_user_id"], "uid_masked": mask_uid(cfg["model_user_id"])}
+        return {
+            "ok": True,
+            "uid": cfg["model_user_id"],
+            "uid_masked": mask_uid(cfg["model_user_id"]),
+            "device_id": dev_id,
+        }
     if code == cc.CODE_INVALID_TOKEN:
-        return {"ok": False, "kind": "token", "msg": "登录凭证无效或已过期，请重新登录"}
-    return {"ok": False, "kind": "network", "msg": res.get("msg") or "无法连接创想云服务器，请检查网络"}
+        return {"ok": False, "kind": "token", "msg": "登录凭证无效或已过期，请重新登录",
+                "device_id": dev_id}
+    return {"ok": False, "kind": "network",
+            "msg": res.get("msg") or "无法连接创想云服务器，请检查网络",
+            "device_id": dev_id}
 
 
 def find_chromium_browser():
@@ -782,7 +800,10 @@ class BrowserLoginManager:
                     for attempt in range(3):
                         if cancel_event.is_set():
                             return
+                        # 严格保持 2 参契约 verify_fn(token, uid)，兼容既有桩函数与调用方
                         res = verify_fn(token, uid)
+                        if not isinstance(res, dict):
+                            res = {}
                         if res.get("ok"):
                             ok_flag = True
                             break

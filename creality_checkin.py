@@ -45,6 +45,14 @@ UA = ("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
 CODE_OK = 0
 CODE_INVALID_TOKEN = 4
 
+# 风控/限流熔断退出码：命中后不得继续重试，避免加重平台风控
+EXIT_RISK_BLOCKED = 4
+# 返回 msg 中命中以下关键词即视为风控/限流拦截（小写匹配）
+RISK_MSG_KEYWORDS = (
+    "频繁", "风控", "验证", "滑块", "拦截", "异常", "黑名单", "限制",
+    "captcha", "risk", "too many", "rate limit", "blocked",
+)
+
 PLACEHOLDER_VALUES = {"YOUR_MODEL_TOKEN_HERE", "YOUR_MODEL_USER_ID_HERE"}
 _PLACEHOLDER_RE = re.compile(r"^YOUR_[A-Z0-9_]+_HERE$", re.IGNORECASE)
 
@@ -98,13 +106,52 @@ def load_config():
     return cfg
 
 
-def build_headers(cfg):
-    return {
+def parse_retry_after(value):
+    """将 Retry-After 响应头解析为秒数（钳位到 0~3600），无效或缺失返回 None。"""
+    text = str(value or "").strip()
+    if not text:
+        return None
+    try:
+        seconds = float(text)
+    except (TypeError, ValueError):
+        return None
+    if seconds != seconds or seconds in (float("inf"), float("-inf")):
+        return None  # NaN / 无穷无法作为有效等待秒数
+    seconds = min(3600.0, max(0.0, seconds))
+    return int(seconds) if seconds.is_integer() else seconds
+
+
+def is_risk_or_ratelimit_response(res):
+    """判断应答是否命中风控/限流（429、rate_limited 标记或风控关键词）。"""
+    if not isinstance(res, dict):
+        return False
+    if res.get("http_status") == 429 or res.get("rate_limited") is True:
+        return True
+    code = res.get("code")
+    if code in (CODE_OK, CODE_INVALID_TOKEN, -1, -2):
+        return False
+    msg = str(res.get("msg") or "").lower()
+    if not msg:
+        return False
+    return any(keyword in msg for keyword in RISK_MSG_KEYWORDS)
+
+
+def default_referer(path=None):
+    """按请求路径返回更贴近真实页面的 Referer，降低异常来源判定概率。"""
+    text = str(path or "")
+    if any(key in text for key in ("/goods/", "/eshop/", "userAddressList")):
+        return HOST + "/shop-center/eshop"
+    if "/api/rest/lottery/tLottery/" in text:
+        return "https://share.crealitycloud.cn/"
+    return HOST + "/"
+
+
+def build_headers(cfg, method="POST", path=None):
+    headers = {
         "Accept": "application/json, text/plain, */*",
         "Accept-Language": "zh-CN,zh;q=0.9",
-        "Content-Type": "application/json",
         "Origin": HOST,
-        "Referer": HOST + "/",
+        "Referer": default_referer(path),
         "User-Agent": UA,
         "Cookie": "model_token=%s; model_user_id=%s" % (
             cfg["model_token"], cfg["model_user_id"]),
@@ -121,19 +168,31 @@ def build_headers(cfg):
         "__CXY_TOKEN_": cfg["model_token"],
         "__CXY_UID_": cfg["model_user_id"],
     }
+    # GET 请求不带请求体，不应声明 Content-Type，避免被判定为异常请求
+    if str(method or "POST").upper() != "GET":
+        headers["Content-Type"] = "application/json"
+    return headers
 
 
 def call_api(cfg, path, payload=None, log_path=None):
     url = HOST + path
     body = json.dumps(payload or {}, separators=(",", ":")).encode("utf-8")
-    req = urllib.request.Request(url, data=body, headers=build_headers(cfg), method="POST")
+    req = urllib.request.Request(
+        url, data=body, headers=build_headers(cfg, method="POST", path=path), method="POST")
     try:
         with urllib.request.urlopen(req, timeout=20) as resp:
             raw = resp.read().decode("utf-8", "replace")
     except urllib.error.HTTPError as e:
         raw = e.read().decode("utf-8", "replace")
         log("HTTP 异常 %s：%s" % (e.code, raw[:200]), log_path=log_path)
-        return {"code": -1, "msg": "HTTP %s" % e.code}
+        retry_after = parse_retry_after(e.headers.get("Retry-After") if e.headers else None)
+        return {
+            "code": -1,
+            "msg": "HTTP %s" % e.code,
+            "http_status": e.code,
+            "rate_limited": e.code == 429,
+            "retry_after": retry_after,
+        }
     except Exception as e:
         log("网络异常：%s" % e, log_path=log_path)
         return {"code": -1, "msg": str(e)}
@@ -178,17 +237,24 @@ def do_sign(cfg, log_path=None):
 
 
 def run_once(cfg, check_only=False, log_path=None, account_label=""):
-    """执行一轮签到流程，返回退出码：0 成功/已签；2 凭证失效；3 其他失败"""
+    """执行一轮签到流程，返回退出码：0 成功/已签；2 凭证失效；3 普通网络失败；4 风控熔断"""
     prefix = "[%s] " % account_label if account_label else ""
     log("%s用户 UID：%s" % (prefix, cfg["model_user_id"]), log_path=log_path)
 
     state = query_state(cfg, log_path=log_path)
     log("%s查询签到状态：%s" % (prefix, json.dumps(state, ensure_ascii=False)[:400]), log_path=log_path)
 
+    if is_risk_or_ratelimit_response(state):
+        retry_hint = state.get("retry_after")
+        log("%s结果：查询签到状态触发平台风控/限流（HTTP=%s, code=%s, msg=%s, retry_after=%s），"
+            "立即熔断，本轮及后续重试全部停止。"
+            % (prefix, state.get("http_status"), state.get("code"), state.get("msg"), retry_hint),
+            log_path=log_path)
+        return EXIT_RISK_BLOCKED
     if state.get("code") == CODE_INVALID_TOKEN:
         log("%s结果：登录凭证已失效（code=4）。请重新登录更新凭证。" % prefix, log_path=log_path)
         return 2
-    if state.get("code") == -1:
+    if state.get("code") in (-1, -2):
         log("%s结果：网络异常，本轮失败" % prefix, log_path=log_path)
         return 3
 
@@ -207,11 +273,24 @@ def run_once(cfg, check_only=False, log_path=None, account_label=""):
     if code == CODE_OK:
         log("%s结果：签到成功 ✅" % prefix, log_path=log_path)
         return 0
+    if is_risk_or_ratelimit_response(result):
+        log("%s结果：签到接口触发平台风控/限流（HTTP=%s, code=%s, msg=%s, retry_after=%s），"
+            "立即熔断，绝不继续重试，以避免加重风控。"
+            % (prefix, result.get("http_status"), code, result.get("msg"), result.get("retry_after")),
+            log_path=log_path)
+        return EXIT_RISK_BLOCKED
     if code == CODE_INVALID_TOKEN:
         log("%s结果：登录凭证已失效（code=4），请更新 token。" % prefix, log_path=log_path)
         return 2
-    log("%s结果：签到未成功（code=%s, msg=%s）" % (prefix, code, result.get("msg")), log_path=log_path)
-    return 3
+    if code in (-1, -2):
+        # 仅普通网络异常（非 429）允许按退避策略重试
+        log("%s结果：网络异常（code=%s, msg=%s），本轮失败，可重试"
+            % (prefix, code, result.get("msg")), log_path=log_path)
+        return 3
+    # 其余为服务端明确的业务拒绝码，继续重试只会加重风控，直接熔断
+    log("%s结果：服务端明确拒绝（code=%s, msg=%s），判定为风控熔断，停止重试"
+        % (prefix, code, result.get("msg")), log_path=log_path)
+    return EXIT_RISK_BLOCKED
 
 
 def _parse_cli_account(argv):
@@ -237,7 +316,10 @@ def run_multi_checkin(
     """按随机顺序与错峰间隔逐个执行多账号签到，单号失效不阻塞后续账号。"""
     order = list(accounts or [])
     if not order:
-        return {"results": [], "ok_count": 0, "token_expired": [], "failed": [], "exit_code": 0}
+        return {
+            "results": [], "ok_count": 0, "token_expired": [], "failed": [],
+            "risk_blocked": [], "exit_code": 0,
+        }
 
     shuffle(order)
 
@@ -257,6 +339,7 @@ def run_multi_checkin(
     ok_count = 0
     token_expired = []
     failed = []
+    risk_blocked = []
     smin, smax = stagger_range
 
     for idx, (meta, cfg, paths) in enumerate(order):
@@ -279,7 +362,8 @@ def run_multi_checkin(
                 exit_code = runner(meta, cfg, paths, check_only)
             else:
                 exit_code = run_once(cfg, check_only=check_only, log_path=s_log, account_label=label)
-            if exit_code in (0, 2):
+            # 成功 / 凭证失效 / 风控熔断均立即停止重试，绝不继续 6×60s 重试
+            if exit_code in (0, 2, EXIT_RISK_BLOCKED):
                 break
             if i < attempts:
                 log("[%s] 第 %d/%d 次尝试未成功，%d 秒后重试…" % (label, i, attempts, delay), log_path=s_log)
@@ -290,15 +374,21 @@ def run_multi_checkin(
             ok_count += 1
         elif exit_code == 2:
             token_expired.append(meta["id"])
+        elif exit_code == EXIT_RISK_BLOCKED:
+            risk_blocked.append(meta["id"])
+            log("[%s] ⚠ 命中风控/限流熔断，立即停止本次所有后续同 IP 账号签到，"
+                "建议数小时后再试并降低签到频率。" % label, log_path=s_log)
+            break
         else:
             failed.append(meta["id"])
 
-    overall = 3 if failed else (2 if token_expired else 0)
+    overall = EXIT_RISK_BLOCKED if risk_blocked else (3 if failed else (2 if token_expired else 0))
     return {
         "results": results,
         "ok_count": ok_count,
         "token_expired": token_expired,
         "failed": failed,
+        "risk_blocked": risk_blocked,
         "exit_code": overall,
     }
 
@@ -345,7 +435,7 @@ def main():
     exit_code = 3
     for i in range(1, attempts + 1):
         exit_code = run_once(cfg, check_only)
-        if exit_code in (0, 2):          # 成功 / 凭证失效，无需重试
+        if exit_code in (0, 2, EXIT_RISK_BLOCKED):   # 成功 / 凭证失效 / 风控熔断，无需重试
             sys.exit(exit_code)
         if i < attempts:
             log("第 %d/%d 次尝试未成功，%d 秒后重试…" % (i, attempts, delay))
