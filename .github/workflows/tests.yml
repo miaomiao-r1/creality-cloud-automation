@@ -1,0 +1,101 @@
+name: Tests
+
+on:
+  push:
+    branches: [ main ]
+  pull_request:
+    branches: [ main ]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  regression:
+    name: Regression (Python ${{ matrix.python-version }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+        python-version: ['3.8', '3.10', '3.12']
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python-version }}
+
+      - name: Syntax check
+        shell: bash
+        run: |
+          python -B -m py_compile auth_manager.py boost.py creality_checkin.py lottery.py watch_goods.py ui_server.py
+
+      - name: Run regression tests
+        shell: bash
+        run: |
+          set -e
+          for f in tests/test_*.py; do
+            echo "::group::$f"
+            python -B "$f"
+            echo "::endgroup::"
+          done
+
+  secret-scan:
+    name: Secret scan
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Fail if runtime credential files are tracked
+        shell: bash
+        run: |
+          set -e
+          tracked=$(git ls-files)
+          fail=0
+          for f in config.json goods_watch.json watch_state.json; do
+            if echo "$tracked" | grep -qx "$f"; then
+              echo "::error::敏感运行配置被纳入版本控制：$f"
+              fail=1
+            fi
+          done
+          if echo "$tracked" | grep -qE '\.log$'; then
+            echo "::error::日志文件被纳入版本控制"
+            fail=1
+          fi
+          exit $fail
+
+      - name: Fail if credentials appear in tracked files
+        run: |
+          python - <<'PY'
+          import re, subprocess, sys
+
+          files = subprocess.run(
+              ["git", "ls-files"], capture_output=True, text=True, check=True
+          ).stdout.split()
+
+          skip = (".md", ".example.json", ".gif", ".png", ".ico", ".svg")
+          pattern = re.compile(r"model_token['\"]?\s*[:=]\s*['\"]?[0-9a-f]{32,}", re.I)
+
+          hits = []
+          for path in files:
+              if path.endswith(skip):
+                  continue
+              try:
+                  text = open(path, encoding="utf-8", errors="ignore").read()
+              except OSError:
+                  continue
+              for lineno, line in enumerate(text.splitlines(), 1):
+                  if pattern.search(line):
+                      hits.append(f"{path}:{lineno}")
+
+          if hits:
+              for hit in hits:
+                  print(f"::error::疑似真实 model_token：{hit}")
+              sys.exit(1)
+
+          print("OK: 未发现硬编码凭证")
+          PY

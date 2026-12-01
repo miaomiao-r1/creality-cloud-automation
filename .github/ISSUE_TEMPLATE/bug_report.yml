@@ -1,0 +1,94 @@
+name: Bug 反馈
+description: 报告一个可复现的功能异常
+title: "[Bug] "
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        感谢反馈。提交前请确认：**本 Issue 不包含任何真实凭证、Cookie、手机号、收货地址或完整日志**。
+        请务必先阅读 [合规与风险说明](../blob/main/docs/合规与风险说明.md)。
+  - type: checkboxes
+    id: preflight
+    attributes:
+      label: 提交前自检
+      options:
+        - label: 我已搜索过现有 Issue，确认这不是重复问题
+          required: true
+        - label: 我确认本 Issue 中不包含任何真实 token / Cookie / 收货地址 / 个人信息
+          required: true
+  - type: input
+    id: version
+    attributes:
+      label: 项目版本
+      description: Release 版本号，或 commit 短哈希
+      placeholder: "v1.1.1 / 7644b4f"
+    validations:
+      required: true
+  - type: dropdown
+    id: env
+    attributes:
+      label: 运行环境
+      options:
+        - Windows 免安装便携版
+        - Windows 源码运行
+        - Linux
+        - macOS
+    validations:
+      required: true
+  - type: input
+    id: python
+    attributes:
+      label: Python 版本
+      placeholder: "3.12.10"
+    validations:
+      required: true
+  - type: dropdown
+    id: module
+    attributes:
+      label: 受影响模块
+      multiple: true
+      options:
+        - 每日签到 creality_checkin.py
+        - 库存监控 watch_goods.py
+        - 批量抽奖 lottery.py
+        - 助力券 boost.py
+        - 登录引导 auth_manager.py
+        - Web 控制台 ui_server.py
+        - 前端界面 ui/index.html
+        - 计划任务管理
+        - 其他
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: 复现步骤
+      description: 请写清每一步操作，确保他人能照着复现
+      placeholder: |
+        1. 启动 start_ui.bat
+        2. 点击 xxx
+        3. 观察到 xxx
+    validations:
+      required: true
+  - type: textarea
+    id: expected
+    attributes:
+      label: 期望行为
+    validations:
+      required: true
+  - type: textarea
+    id: actual
+    attributes:
+      label: 实际行为
+    validations:
+      required: true
+  - type: textarea
+    id: logs
+    attributes:
+      label: 相关日志（务必脱敏）
+      description: |
+        只粘贴必要片段。请先删除 token、uid、reqId、商品 ID、收货地址等字段。
+      render: text
+    validations:
+      required: false
