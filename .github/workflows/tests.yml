@@ -39,11 +39,22 @@ jobs:
       - name: Run regression tests
         shell: bash
         run: |
-          set -e
           for f in tests/test_*.py; do
             echo "::group::$f"
-            python -B "$f"
+            out_file=$(mktemp)
+            set +e
+            python -B "$f" >"$out_file" 2>&1
+            rc=$?
+            set -e
+            cat "$out_file"
             echo "::endgroup::"
+            if [ $rc -ne 0 ]; then
+              summary=$(tail -n 12 "$out_file" | tr '\r\n' ' ' | sed 's/  */ /g')
+              rm -f "$out_file"
+              echo "::error file=$f::$f failed (exit $rc): $summary"
+              exit $rc
+            fi
+            rm -f "$out_file"
           done
 
   secret-scan:
