@@ -147,6 +147,21 @@ try:
     check("resolve_pythonw 支持便携版 runtime\\pythonw.exe",
           os.path.normcase(us.resolve_pythonw(fake_portable)) == os.path.normcase(fake_runtime_pyw))
 
+    # shutil.which 在模拟跨平台场景抛异常或不可用时应安全回退（不崩溃）
+    _orig_which = us.shutil.which
+    _orig_os_name = us.os.name
+    try:
+        us.os.name = "nt"
+        us.shutil.which = lambda _cmd: (_ for _ in ()).throw(AttributeError("mock _winapi None"))
+        fallback_empty = os.path.join(_tmp, "repo_empty")
+        os.makedirs(fallback_empty, exist_ok=True)
+        resolved_fb = us.resolve_pythonw(fallback_empty)
+        check("resolve_pythonw 在 shutil.which 异常时安全回退而不崩溃",
+              bool(resolved_fb) and (resolved_fb == us.sys.executable or os.path.isfile(resolved_fb)))
+    finally:
+        us.shutil.which = _orig_which
+        us.os.name = _orig_os_name
+
     # 2. _task_targets_current_dir 路径匹配与跨目录识别
     cur_task = {
         "exists": True,

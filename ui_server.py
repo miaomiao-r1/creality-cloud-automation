@@ -381,12 +381,18 @@ def ps_json(script, timeout=20, env_extra=None):
 def resolve_pythonw(base_dir=None):
     """定位用于后台静默运行计划任务的 pythonw.exe。"""
     root = os.path.abspath(base_dir or BASE_DIR)
+    which_pyw = ""
+    if os.name == "nt":
+        try:
+            which_pyw = shutil.which("pythonw.exe") or ""
+        except Exception:
+            which_pyw = ""
     candidates = [
         os.path.join(root, "venv", "Scripts", "pythonw.exe"),
         os.path.join(root, ".venv", "Scripts", "pythonw.exe"),
         os.path.join(root, "runtime", "pythonw.exe"),
         os.path.join(os.path.dirname(os.path.abspath(sys.executable)), "pythonw.exe"),
-        shutil.which("pythonw.exe") or "",
+        which_pyw,
     ]
     for cand in candidates:
         if cand and os.path.isfile(cand):
