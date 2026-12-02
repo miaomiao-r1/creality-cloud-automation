@@ -739,12 +739,27 @@ class BrowserLoginManager:
 
     def _monitor(self, proc, port, user_data_dir, cancel_event, verify_fn, on_success, timeout):
         ws_url = ""
+        cleaned = False
+
+        def _cleanup():
+            nonlocal cleaned
+            if cleaned:
+                return
+            cleaned = True
+            self._close_browser(proc, ws_url, user_data_dir)
+            with self._lock:
+                if self._proc is proc:
+                    self._proc = None
+                    self._ws_url = ""
+                    self._user_data_dir = ""
+
         try:
             # 1. 等待 CDP 端口就绪
             ready_deadline = time.time() + self._cdp_ready_timeout
             ver_url = f"http://127.0.0.1:{port}/json/version"
             while not cancel_event.is_set() and time.time() < ready_deadline:
                 if proc.poll() is not None:
+                    _cleanup()
                     self._set_state("cancelled", "登录窗口已关闭，如需登录请重新打开")
                     return
                 try:
@@ -761,6 +776,7 @@ class BrowserLoginManager:
             if cancel_event.is_set():
                 return
             if not ws_url:
+                _cleanup()
                 self._set_state("failed", "连接登录浏览器调试通道超时，请重试或改用手动粘贴凭证")
                 return
 
@@ -775,9 +791,11 @@ class BrowserLoginManager:
             cdp_failures = 0
             while not cancel_event.is_set():
                 if time.time() >= login_deadline:
+                    _cleanup()
                     self._set_state("timeout", "等待登录超时，请重新点击打开登录窗口")
                     return
                 if proc.poll() is not None:
+                    _cleanup()
                     self._set_state("cancelled", "登录窗口已关闭，如需登录请重新打开")
                     return
 
@@ -787,6 +805,7 @@ class BrowserLoginManager:
                 except Exception:
                     cdp_failures += 1
                     if cdp_failures >= 2 or proc.poll() is not None:
+                        _cleanup()
                         self._set_state("cancelled", "登录窗口已关闭，如需登录请重新打开")
                         return
                     cancel_event.wait(self._poll_interval)
@@ -819,6 +838,7 @@ class BrowserLoginManager:
                         if attempt < 2:
                             cancel_event.wait(1.5)
                     else:
+                        _cleanup()
                         self._set_state("failed", "凭证校验失败：%s" % net_err_msg)
                         return
 
@@ -826,19 +846,17 @@ class BrowserLoginManager:
                         try:
                             on_success(token, uid)
                         except Exception as exc:
+                            _cleanup()
                             self._set_state("failed", str(exc) or "保存登录凭证失败")
                             return
+                        # 先清理 CDP 浏览器与临时目录，再发布终态，避免前端/测试看到终态时目录尚未删除
+                        _cleanup()
                         self._set_state("succeeded", "登录成功！正在自动进入主控制界面…", uid_masked=mask_uid(uid))
                         return
 
                 cancel_event.wait(self._poll_interval)
         finally:
-            self._close_browser(proc, ws_url, user_data_dir)
-            with self._lock:
-                if self._proc is proc:
-                    self._proc = None
-                    self._ws_url = ""
-                    self._user_data_dir = ""
+            _cleanup()
 
     def cancel(self):
         with self._lock:
