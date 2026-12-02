@@ -13,12 +13,12 @@
     poll_jitter            间隔随机抖动比例 ±（默认 0.3）
     quiet_start/quiet_end  夜间降频窗口小时（默认 0-7 点，相等视为关闭）
     quiet_interval         夜间窗口的最小间隔秒（默认 600）
-    backoff_pause_minutes  连续失败后的基础暂停分钟（默认 10，逐次翻倍封顶 60）
+    backoff_pause_minutes  连续失败后的基础暂停分钟（默认 10，逐次翻倍，由 backoff_max_minutes 封顶，默认 120）
 自动购买（每个监控商品独立开关）：
     targets[].auto_buy     该商品是否自动下单（面板「监控中的商品」逐项开启，默认关闭）
     auto_buy               已废弃：仅兼容老配置——targets 缺少 auto_buy 时继承此值
     buy_cooldown           单商品下单失败后的冷却秒（默认 300）
-    buy_daily_limit        单商品每日自动下单尝试上限（默认 10，0 为不限）
+    buy_daily_limit        单商品每日自动下单尝试上限（默认 10，<=0 会降级为 10，最高 20）
     stop_buy_after_success 已废弃：改为按商品处理——某商品兑换成功后仅该商品停买
 通知设置（goods_watch.json）：
     notify_enabled         通知总开关（默认 true，关闭后跳过到货/下架/兑换/异常暂停桌面通知）
@@ -45,8 +45,16 @@ STATE_PATH = os.path.join(BASE_DIR, "watch_state.json")
 _DEFAULT_STATE_PATH = STATE_PATH
 LOG_PATH = os.path.join(BASE_DIR, "watch.log")
 
-INTER_ACCOUNT_BUY_MIN_SECONDS = 3.0
-INTER_ACCOUNT_BUY_MAX_SECONDS = 8.0
+INTER_ACCOUNT_BUY_MIN_SECONDS = 15.0
+INTER_ACCOUNT_BUY_MAX_SECONDS = 45.0
+INTRA_ACCOUNT_BUY_MIN_SECONDS = 2.0
+INTRA_ACCOUNT_BUY_MAX_SECONDS = 5.0
+MIN_POLL_INTERVAL_SECONDS = 30.0
+MIN_BUY_COOLDOWN_SECONDS = 60
+MAX_BUY_DAILY_LIMIT = 20
+DEFAULT_BACKOFF_MAX_MINUTES = 120
+BUY_BLOCKED_DATE_KEY = "buy_blocked_date"
+BUY_BLOCKED_MSG_KEY = "buy_blocked_msg"
 TOKEN_NOTIFY_COOLDOWN_SECONDS = 12 * 3600
 
 DEFAULT_WATCH_CFG = {
@@ -73,6 +81,26 @@ from creality_checkin import (  # noqa: E402
     load_config, call_api, build_headers, HOST, CODE_INVALID_TOKEN,
 )
 
+try:  # 风控/限流识别：优先复用签到模块的统一实现
+    from creality_checkin import is_risk_or_ratelimit_response  # noqa: E402
+except Exception:  # pragma: no cover - 兜底：旧版本缺少该函数时退化为本地关键词判断
+    def is_risk_or_ratelimit_response(res):
+        if not isinstance(res, dict):
+            return False
+        if res.get("http_status") == 429 or res.get("rate_limited") is True:
+            return True
+        code = res.get("code")
+        if code in (0, CODE_INVALID_TOKEN, -1, -2):
+            return False
+        msg = str(res.get("msg") or "").lower()
+        if not msg:
+            return False
+        keywords = (
+            "频繁", "风控", "验证", "滑块", "拦截", "异常", "黑名单", "限制",
+            "captcha", "risk", "too many", "rate limit", "blocked",
+        )
+        return any(k in msg for k in keywords)
+
 LIST_API = "/api/rest/lottery/eshop/goods/list"
 BUY_API = "/api/cxy/v2/goods/buy"
 ADDR_API = "/api/cxy/v2/user/userAddressList"
@@ -94,6 +122,7 @@ BACKOFF_KEY = "_backoff"            # {"fails", "episodes", "pause_until"}
 DISABLED_KEY = "_buy_disabled"      # 旧版全局停购标记：只用于兼容老配置，不再写入
 MISSING_KEY = "_missing_logged"     # 商品缺失提醒去重 {gid: ts}
 MAX_FAILURES = 3                    # 连续失败多少次进入暂停
+_LAST_RETRY_AFTER = 0               # 最近一次 HTTP 429 返回的 Retry-After 秒数（供暂停时长兜底）
 
 
 def log(msg, log_path=None):
@@ -335,11 +364,15 @@ def _fmt_ts(ts):
 
 def fetch_goods(cfg, targets=None):
     """分页拉商品列表；给出 targets 时，凑齐目标商品即提前停止翻页。
-    返回 (goods, err)：err 取值 None / "token" / "network"。"""
+    返回 (goods, err)：err 取值 None / "token" / "network" / "ratelimit"。"""
+    global _LAST_RETRY_AFTER
     want = {str(t.get("id")) for t in (targets or []) if t.get("id")}
     goods = {}
     for page in range(1, MAX_GOODS_PAGES + 1):
         r = call_api(cfg, LIST_API, {"page": page, "pageSize": 20})
+        if r.get("http_status") == 429 or r.get("rate_limited"):
+            _LAST_RETRY_AFTER = int(r.get("retry_after") or 0)
+            return None, "ratelimit"
         if r.get("code") == CODE_INVALID_TOKEN:
             return None, "token"
         if r.get("code") != 0:
@@ -514,14 +547,21 @@ def in_quiet_hours(wcfg, hour=None):
 
 
 def next_interval(wcfg, now=None):
-    """下一次检查间隔（秒）：基准 ± poll_jitter 抖动，夜间窗口放大到 quiet_interval"""
+    """下一次检查间隔（秒）：基准 ± poll_jitter 抖动，夜间窗口放大到 quiet_interval。
+
+    白天（非夜间窗口）下抖动结果不允许低于 MIN_POLL_INTERVAL_SECONDS，
+    避免 poll_interval=30、poll_jitter=0.5 被压到 15s 而放大请求频率。
+    """
     lt = time.localtime(now) if now else time.localtime()
     base = max(30, int(wcfg.get("poll_interval", 180)))
     quiet = in_quiet_hours(wcfg, lt.tm_hour)
     if quiet:
         base = max(base, int(wcfg.get("quiet_interval", 600)))
     jitter = min(0.5, max(0.0, float(wcfg.get("poll_jitter", 0.3))))
-    return random.uniform(base * (1.0 - jitter), base * (1.0 + jitter)), quiet
+    interval = random.uniform(base * (1.0 - jitter), base * (1.0 + jitter))
+    if base >= 30 and not quiet:
+        interval = max(MIN_POLL_INTERVAL_SECONDS, interval)
+    return interval, quiet
 
 
 def schedule_next(state, wcfg):
@@ -531,24 +571,43 @@ def schedule_next(state, wcfg):
     return interval, quiet
 
 
-def note_failure(state, wcfg):
-    """记一次失败；连续 MAX_FAILURES 次进入暂停（时长按回合指数翻倍，封顶 60 分钟）。
-    返回 (是否进入暂停, 暂停分钟数)。"""
+def note_failure(state, wcfg, rand=random.uniform, immediate=False, min_pause_seconds=0):
+    """记一次失败。
+
+    - 旧调用 note_failure(state, wcfg) 完全兼容：连续 MAX_FAILURES 次进入暂停。
+    - immediate=True（用于 HTTP 429 限流）：首次即直接进入暂停。
+    暂停时长按回合指数翻倍并受 backoff_max_minutes（默认 120）封顶，
+    实际写回的时间戳叠加 [0.85, 1.25] 随机抖动，且不低于 min_pause_seconds。
+    返回 (是否进入暂停, 基准暂停分钟数)。
+    """
     b = state.setdefault(BACKOFF_KEY, {})
-    b["fails"] = int(b.get("fails") or 0) + 1
-    if b["fails"] < MAX_FAILURES:
-        return False, 0
+    if not immediate:
+        b["fails"] = int(b.get("fails") or 0) + 1
+        if b["fails"] < MAX_FAILURES:
+            return False, 0
     base = max(1, int(wcfg.get("backoff_pause_minutes", 10)))
+    max_cap = max(base, int(wcfg.get("backoff_max_minutes", DEFAULT_BACKOFF_MAX_MINUTES)))
     episodes = int(b.get("episodes") or 0)
-    pause = min(base * (2 ** episodes), 60)
+    pause = min(base * (2 ** episodes), max_cap)
     b["episodes"] = episodes + 1
     b["fails"] = 0
-    b["pause_until"] = int(time.time()) + pause * 60
+    jitter_factor = max(0.85, min(1.25, float(rand(0.85, 1.25))))
+    pause_seconds = max(int(min_pause_seconds or 0), int(round(pause * 60 * jitter_factor)))
+    b["pause_until"] = int(time.time()) + pause_seconds
     return True, pause
 
 
 def note_success(state):
-    """检查成功：清空退避计数"""
+    """检查成功：清空退避计数；多回合退避时逐级衰减，避免 flapping 永远卡在最低档。"""
+    b = state.get(BACKOFF_KEY)
+    if not isinstance(b, dict):
+        return
+    episodes = int(b.get("episodes") or 0)
+    if episodes > 1:
+        b["episodes"] = episodes - 1
+        b["fails"] = 0
+        b["pause_until"] = 0
+        return
     state.pop(BACKOFF_KEY, None)
 
 
@@ -625,8 +684,13 @@ def evaluate_account_watch(
     state_path=None,
     log_path=None,
     buy_stagger_fn=None,
+    sleep=time.sleep,
+    rand=random.uniform,
 ):
-    """基于已拉取的商品快照判定单个账号的下架、到货、通知与自动下单。"""
+    """基于已拉取的商品快照判定单个账号的下架、到货、通知与自动下单。
+
+    sleep / rand 可注入，便于测试批内等待；不传时默认 time.sleep / random.uniform。
+    """
     prefix = "[%s] " % account_label if account_label else ""
     title_suffix = " · %s" % account_label if account_label else ""
     targets = wcfg.get("targets") or []
@@ -642,6 +706,11 @@ def evaluate_account_watch(
     bought_count = 0
     staggered = False
     now_ts = int(time.time())
+    # 轮内地址复用：本轮首次真正需要下单时才解析一次地址，同轮后续商品复用
+    resolved_addr = None
+    addr_fetched = False
+    # 同账号多商品批内下单计数：第二个商品起加入批内间隔
+    account_buy_count = 0
 
     for t in targets:
         gid = t.get("id")
@@ -716,11 +785,20 @@ def evaluate_account_watch(
 
         if target_auto_buy(wcfg, t, state) and not st.get("bought"):
             today = time.strftime("%Y-%m-%d")
+            if st.get(BUY_BLOCKED_DATE_KEY) == today:
+                if st.get("blocked_logged_date") != today:
+                    log("%s%s 今日自动下单已熔断（%s），跳过下单" % (prefix, name, st.get(BUY_BLOCKED_MSG_KEY) or ""), log_path=log_path)
+                    st["blocked_logged_date"] = today
+                    changed = True
+                continue
             attempts = int(st.get("buy_attempts") or 0) if st.get("buy_attempts_date") == today else 0
-            limit = int(wcfg.get("buy_daily_limit", 10))
-            cooldown = int(wcfg.get("buy_cooldown", 300))
+            raw_limit = int(wcfg.get("buy_daily_limit", 10))
+            if raw_limit <= 0:
+                raw_limit = 10
+            limit = min(raw_limit, MAX_BUY_DAILY_LIMIT)
+            cooldown = max(MIN_BUY_COOLDOWN_SECONDS, int(wcfg.get("buy_cooldown", 300)))
 
-            if limit > 0 and attempts >= limit:
+            if attempts >= limit:
                 if st.get("limit_logged") != today:
                     log("%s%s 今日自动下单尝试已达上限（%d 次），今天不再尝试" % (prefix, name, attempts), log_path=log_path)
                     st["limit_logged"] = today
@@ -737,13 +815,29 @@ def evaluate_account_watch(
                 buy_stagger_fn()
                 staggered = True
 
+            # 同账号多商品批内间隔：首个商品（可能已由 buy_stagger_fn 错峰）之后再下单需等待
+            if account_buy_count > 0:
+                wait_s = max(
+                    INTRA_ACCOUNT_BUY_MIN_SECONDS,
+                    min(INTRA_ACCOUNT_BUY_MAX_SECONDS,
+                        float(rand(INTRA_ACCOUNT_BUY_MIN_SECONDS, INTRA_ACCOUNT_BUY_MAX_SECONDS))),
+                )
+                log("%s同账号多商品批内下单等待 %.1f 秒" % (prefix, wait_s), log_path=log_path)
+                sleep(wait_s)
+
             buy_attempted = True
+            if not addr_fetched:
+                if log_path is None and not account_label:
+                    resolved_addr = resolve_buy_address(cfg, wcfg)
+                else:
+                    resolved_addr = resolve_buy_address(cfg, wcfg, log_path=log_path)
+                addr_fetched = True
+            addr = resolved_addr
             if log_path is None and not account_label:
-                addr = resolve_buy_address(cfg, wcfg)
                 r = try_buy(cfg, g, addr)
             else:
-                addr = resolve_buy_address(cfg, wcfg, log_path=log_path)
                 r = try_buy(cfg, g, addr, log_path=log_path, account_label=account_label)
+            account_buy_count += 1
 
             st["buy_attempts_date"] = today
             st["buy_attempts"] = attempts + 1
@@ -765,6 +859,22 @@ def evaluate_account_watch(
                     log("%s通知已关闭，跳过自动兑换成功系统通知：%s" % (prefix, name), log_path=log_path)
             else:
                 log("%s自动下单未成功：%s（%d 秒冷却后再试）" % (prefix, r.get("msg"), cooldown), log_path=log_path)
+                # 下单命中风控/限流拦截码或 HTTP 429：当日熔断，停止本账号本轮剩余商品下单
+                if is_risk_or_ratelimit_response(r):
+                    st[BUY_BLOCKED_DATE_KEY] = today
+                    st[BUY_BLOCKED_MSG_KEY] = str(r.get("msg") or "")
+                    log("%s⛔ 自动下单命中风控/限流（%s），今日自动下单已熔断暂停，停止本账号本轮剩余商品下单"
+                        % (prefix, st[BUY_BLOCKED_MSG_KEY]), log_path=log_path)
+                    if is_notify_enabled(wcfg):
+                        send_notify(
+                            wcfg,
+                            "创想云自动下单已熔断暂停" + title_suffix,
+                            "%s 下单被平台风控/限流拦截（%s），今日自动下单已暂停" % (name, st[BUY_BLOCKED_MSG_KEY]),
+                            "",
+                        )
+                    else:
+                        log("%s通知已关闭，跳过熔断暂停系统通知：%s" % (prefix, name), log_path=log_path)
+                    break
 
     missing_log = state.get(MISSING_KEY)
     if isinstance(missing_log, dict):
@@ -779,7 +889,7 @@ def evaluate_account_watch(
 
 
 def check_once(cfg, wcfg, state):
-    """一轮真实检查。返回 "ok" / "network" / "token"。"""
+    """一轮真实检查。返回 "ok" / "network" / "token" / "ratelimit"。"""
     targets = wcfg.get("targets") or []
     goods, err = fetch_goods(cfg, targets)
     if err == "token":
@@ -789,8 +899,11 @@ def check_once(cfg, wcfg, state):
         else:
             log("通知已关闭，跳过凭证失效系统通知")
         return "token"
+    if err == "ratelimit":
+        log("商品目录接口返回 HTTP 429 限流，本轮立即暂停")
+        return "ratelimit"
     if err == "network":
-        log("接口请求失败（网络异常/HTTP 5xx/429），本轮计入连续失败")
+        log("接口请求失败（网络异常/HTTP 5xx），本轮计入连续失败")
         return "network"
 
     evaluate_account_watch(cfg, wcfg, state, goods)
@@ -816,6 +929,8 @@ def fetch_goods_shared(reader_candidates, all_targets, fetch_fn=None, log_fn=Non
             expired_ids.append(aid)
             emit("监控通道账号 %s 凭证已失效（code=4），尝试切换下一个有效账号" % account_store.display_name(meta))
             continue
+        if err == "ratelimit":
+            return None, "ratelimit", aid, expired_ids
         return None, "network", aid, expired_ids
 
     return None, "token", last_used_id, expired_ids
@@ -919,6 +1034,23 @@ def run_multi_scheduled_cycle(
         save_state(channel_state, channel_state_path)
         return "token"
 
+    if err == "ratelimit":
+        retry_after = int(_LAST_RETRY_AFTER or 0)
+        entered, pause = note_failure(channel_state, chan_wcfg, immediate=True, min_pause_seconds=retry_after)
+        log("接口返回 429 限流，共享监控通道立即暂停 %d 分钟%s"
+            % (pause, ("（Retry-After=%ss）" % retry_after) if retry_after else ""),
+            log_path=channel_log_path)
+        notify_cfg = next((wc for _, _, _, wc, _ in loaded_entries if is_notify_enabled(wc)), None)
+        if notify_cfg is not None:
+            send_notify(
+                notify_cfg,
+                "创想云监控已暂停",
+                "接口返回 429 限流，已暂停 %d 分钟后自动恢复" % pause,
+                "",
+            )
+        save_state(channel_state, channel_state_path)
+        return "ratelimit"
+
     if err == "network":
         entered, pause = note_failure(channel_state, chan_wcfg)
         if entered:
@@ -948,7 +1080,6 @@ def run_multi_scheduled_cycle(
                 if not had_prev:
                     return
                 wait_s = float(rand(INTER_ACCOUNT_BUY_MIN_SECONDS, INTER_ACCOUNT_BUY_MAX_SECONDS))
-                wait_s = max(INTER_ACCOUNT_BUY_MIN_SECONDS, min(INTER_ACCOUNT_BUY_MAX_SECONDS, wait_s))
                 log("[%s] 多账号错峰下单等待 %.1f 秒" % (target_label, wait_s), log_path=target_log)
                 sleep(wait_s)
             return _stagger
@@ -962,6 +1093,8 @@ def run_multi_scheduled_cycle(
             state_path=paths["watch_state"],
             log_path=paths["watch_log"],
             buy_stagger_fn=_make_stagger(prev_buy_attempted, label, paths["watch_log"]),
+            sleep=sleep,
+            rand=rand,
         )
         if res.get("buy_attempted"):
             prev_buy_attempted = True
@@ -994,7 +1127,7 @@ def run_scheduled_cycle(cfg, wcfg, state):
     --once（计划任务每分钟唤起）与常驻轮询共用。未到点或退避中静默跳过，
     实际请求节奏由 watch_state.json 的 _next_check/_backoff 控制，
     因此外部调度器触发多频繁都不会放大对服务端的请求量。
-    返回 "ok" / "network" / "token" / "skip"。
+    返回 "ok" / "network" / "token" / "ratelimit" / "skip"。
     """
     if backoff_remaining(state) > 0:
         return "skip"
@@ -1018,6 +1151,16 @@ def run_scheduled_cycle(cfg, wcfg, state):
         return "token"
     if status == "ok":
         note_success(state)
+    elif status == "ratelimit":
+        retry_after = int(_LAST_RETRY_AFTER or 0)
+        entered, pause = note_failure(state, wcfg, immediate=True, min_pause_seconds=retry_after)
+        log("接口返回 429 限流，立即暂停 %d 分钟%s"
+            % (pause, ("（Retry-After=%ss）" % retry_after) if retry_after else ""))
+        if is_notify_enabled(wcfg):
+            send_notify(wcfg, "创想云监控已暂停",
+                        "接口返回 429 限流，已暂停 %d 分钟后自动恢复" % pause, "")
+        else:
+            log("通知已关闭，跳过限流暂停系统通知")
     else:
         entered, pause = note_failure(state, wcfg)
         if entered:
@@ -1062,6 +1205,11 @@ def main():
 
         chan_state_path = account_store.channel_state_path()
         chan_log_path = account_store.channel_log_path()
+        # 单实例互斥提前到 --once 之前：--once 与常驻模式均只允许一个实例执行
+        guard = only_instance()
+        if guard is None:
+            log("已有监控实例在运行，本轮跳过", log_path=chan_log_path)
+            return
         if "--once" in sys.argv:
             readers, entries = account_store.get_watch_accounts()
             if not entries:
@@ -1072,10 +1220,6 @@ def main():
             )
             return
 
-        guard = only_instance()
-        if guard is None:
-            log("已有监控实例在运行，本进程退出", log_path=chan_log_path)
-            return
         chan_state = load_state(chan_state_path)
         log("==== 多账号单通道监控启动 ====", log_path=chan_log_path)
         while True:
@@ -1122,14 +1266,16 @@ def main():
         notify_popup("创想云到货提醒", "示例商品已补货，剩余 10 件，需 100 积分")
         return
 
+    # 单实例互斥提前到 --once 之前：--once 与常驻模式均只允许一个实例执行
+    guard = only_instance()
+    if guard is None:
+        log("已有监控实例在运行，本轮跳过")
+        return
+
     if "--once" in sys.argv:
         run_scheduled_cycle(cfg, wcfg, load_state())
         return
 
-    guard = only_instance()
-    if guard is None:
-        log("已有监控实例在运行，本进程退出")
-        return
     base = max(30, int(wcfg.get("poll_interval", 180)))
     state = load_state()
     targets = wcfg.get("targets") or []

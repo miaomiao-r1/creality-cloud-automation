@@ -290,7 +290,7 @@ try:
         channel_log_path=chan_log_file,
         fetch_fn=fake_fetch,
         sleep=lambda sec: buy_sleeps.append(sec),
-        rand=lambda a, b: 5.0,
+        rand=lambda a, b: 20.0,
     )
     st1 = wg.load_state(wp1["watch_state"])
     st2 = wg.load_state(wp2["watch_state"])
@@ -299,9 +299,9 @@ try:
           res_w == "ok" and len(fetch_calls) == 1
           and fetch_calls[0][0] == "300001"
           and set(fetch_calls[0][1]) == {"g-shared", "g-only2", "g-delist"})
-    check("重叠开启自动购买的账号按各自凭证/地址依次下单且账号间错峰 5s",
+    check("重叠开启自动购买的账号按各自凭证/地址依次下单且账号间错峰 20s",
           buy_calls == [("300001", "g-shared", "addr-300001"), ("300002", "g-shared", "addr-300002")]
-          and buy_sleeps == [5.0]
+          and buy_sleeps == [20.0]
           and st1.get("g-shared", {}).get("bought") is True
           and st2.get("g-shared", {}).get("bought") is True)
     check("各账号独立记录下架/到货状态并携带账号标识发送通知",
@@ -373,6 +373,29 @@ try:
           ov_a["account"]["balance"] == 1111
           and ov_a["sign"]["hasDid"] is True
           and ov_a["address"]["selected"]["id"] == "addr-ui-400001")
+
+    # 商品缓存按激活账号分桶：B 的商品缓存不能被 A 直接复用
+    us._cache.clear()
+    us.do_account_switch("400002")
+    goods_b_first = us.goods_cached()
+    us.do_account_switch("400001")
+    goods_a = us.goods_cached()
+    check("商品缓存按激活账号分桶存储（%s / %s 两把独立 key）"
+          % (us._acct_cache_key("goods", "400001"), us._acct_cache_key("goods", "400002")),
+          "400001:goods" in us._cache and "400002:goods" in us._cache
+          and "goods" not in us._cache
+          and us._cache["400001:goods"][1] is goods_a
+          and us._cache["400002:goods"][1] is goods_b_first
+          and us._cache["400001:goods"][1] is not us._cache["400002:goods"][1])
+
+    # 切到 B 后必须拿到 B 自己的分桶缓存（objects 相同即命中 B 的桶，而非 A 的桶）
+    us.do_account_switch("400002")
+    goods_b_again = us.goods_cached()
+    check("切号后 goods_cached() 命中各自账号分桶而非复用上一账号结果",
+          goods_b_again is goods_b_first and goods_b_again is not goods_a
+          and "goods" not in us._cache)
+    # 恢复激活账号为 A，供后续跨账号防串号断言使用
+    us.do_account_switch("400001")
 
     # 跨账号防串号：HTTP 接口测试
     srv = us.Server(("127.0.0.1", 0), us.Handler)

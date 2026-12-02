@@ -38,7 +38,9 @@ SPEED_MODE_FAST = "fast"
 DEFAULT_SPEED_MODE = SPEED_MODE_HUMAN
 VALID_SPEED_MODES = (SPEED_MODE_HUMAN, SPEED_MODE_FAST)
 
-FAST_INTERVAL_SECONDS = DRAW_INTERVAL_SECONDS
+FAST_INTERVAL_SECONDS = DRAW_INTERVAL_SECONDS  # 兼容旧引用，实际极速间隔取随机区间
+FAST_INTERVAL_MIN = 0.8
+FAST_INTERVAL_MAX = 1.4
 HUMAN_INTERVAL_MIN = 5.0
 HUMAN_INTERVAL_MAX = 9.0
 SLEEP_SLICE_SECONDS = 0.25
@@ -109,10 +111,14 @@ def validate_speed_mode(value):
 
 
 def compute_draw_interval(speed_mode=DEFAULT_SPEED_MODE, rand=random.uniform):
-    """根据速度模式计算两次抽奖之间的等待秒数。"""
+    """根据速度模式计算两次抽奖之间的等待秒数。
+
+    极速模式在 0.8–1.4 秒之间随机取值并钳位，避免恒定节拍形成零方差机器特征。
+    """
     mode = validate_speed_mode(speed_mode)
     if mode == SPEED_MODE_FAST:
-        return float(FAST_INTERVAL_SECONDS)
+        delay = float(rand(FAST_INTERVAL_MIN, FAST_INTERVAL_MAX))
+        return max(FAST_INTERVAL_MIN, min(FAST_INTERVAL_MAX, delay))
     delay = float(rand(HUMAN_INTERVAL_MIN, HUMAN_INTERVAL_MAX))
     return max(HUMAN_INTERVAL_MIN, min(HUMAN_INTERVAL_MAX, delay))
 
@@ -134,7 +140,13 @@ def _sleep_interruptible(seconds, should_stop, sleep):
     return bool(should_stop())
 
 
-def _raise_for_error(response):
+def _raise_for_error(response, action_label="抽奖请求"):
+    # 限流/风控优先于普通错误码判定：命中后立即熔断，不做任何重试。
+    if response.get("http_status") == 429 or response.get("rate_limited"):
+        raise LotteryError(
+            "%s触发上游限流（HTTP 429），已立即停止，请稍后再试" % action_label,
+            "ratelimit",
+        )
     code = response.get("code")
     if code == 0:
         return
@@ -152,7 +164,7 @@ def _raise_for_error(response):
 
 def _activity(cfg, call, lottery_type=CHECKIN_LOTTERY_TYPE):
     response = call(cfg, ACTIVITY_API, {"lotteryType": lottery_type, "site": ""}, method="GET")
-    _raise_for_error(response)
+    _raise_for_error(response, "读取抽奖活动")
     result = response.get("result")
     if not isinstance(result, dict) or result.get("id") is None:
         label = SOURCE_LABELS[_source_for_type(lottery_type)]
@@ -162,7 +174,7 @@ def _activity(cfg, call, lottery_type=CHECKIN_LOTTERY_TYPE):
 
 def _remaining(cfg, call, activity_id):
     response = call(cfg, TIMES_API, {"lotteryId": activity_id}, method="GET")
-    _raise_for_error(response)
+    _raise_for_error(response, "读取剩余抽奖次数")
     result = response.get("result")
     value = result.get("myLotteryTimes") if isinstance(result, dict) else None
     if value is None:
@@ -238,7 +250,7 @@ def load_overview(cfg, call, source=DEFAULT_SOURCE):
 
     try:
         response = call(cfg, PRIZES_API, {"id": activity.get("id")}, method="GET")
-        _raise_for_error(response)
+        _raise_for_error(response, "读取奖品记录")
         history = response.get("result") or []
         if isinstance(history, list):
             ordered = sorted(
@@ -292,7 +304,7 @@ def run_batch(
         cfg, CHECK_API, {"id": activity_id}, method="GET",
         extra_headers=LOTTERY_ACTION_HEADERS,
     )
-    _raise_for_error(check_response)
+    _raise_for_error(check_response, "抽奖资格检查")
 
     results = []
     wins = 0
@@ -314,7 +326,7 @@ def run_batch(
             extra_headers=LOTTERY_ACTION_HEADERS,
         )
         try:
-            _raise_for_error(response)
+            _raise_for_error(response, "第 %d 次抽奖" % index)
             raw = response.get("result")
             if not isinstance(raw, dict):
                 raise LotteryError("抽奖返回数据为空", "data")
@@ -326,6 +338,7 @@ def run_batch(
                     "network",
                 )
             else:
+                # 含 kind == "ratelimit"：限流/风控熔断立即停批，绝不自动重试。
                 failure = exc
             break
         except (TypeError, ValueError, OverflowError):
