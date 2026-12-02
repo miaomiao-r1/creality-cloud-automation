@@ -398,19 +398,23 @@ def _task_targets_current_dir(task_dict, script_name, base_dir=None):
     """判断已存在的计划任务是否指向当前工作目录中的目标脚本。"""
     if not isinstance(task_dict, dict) or not task_dict.get("exists") or not script_name:
         return False
-    root = os.path.abspath(base_dir or BASE_DIR)
-    expected_script = os.path.normcase(os.path.normpath(os.path.join(root, script_name)))
-    expected_root = os.path.normcase(os.path.normpath(root))
+    # 当测试显式传入正斜杠或盘符风格 base_dir 时，保持原生拼接语义后再统一转正斜杠比对
+    raw_base = base_dir if base_dir is not None else BASE_DIR
+    root = os.path.abspath(raw_base)
+    root_fwd = os.path.normpath(raw_base).replace("\\", "/").rstrip("/").lower()
+    if not (raw_base.startswith("/") or (len(raw_base) >= 2 and raw_base[1] == ":")):
+        root_fwd = os.path.normpath(root).replace("\\", "/").rstrip("/").lower()
+    expected_script = (root_fwd + "/" + script_name.lstrip("/\\")).lower()
 
     args_raw = str(task_dict.get("arguments") or "")
-    args_norm = os.path.normcase(args_raw.replace("/", "\\"))
+    args_norm = args_raw.replace("\\", "/").lower()
     if expected_script in args_norm:
         return True
 
     wd_raw = str(task_dict.get("workDir") or "").strip().strip('"')
     if wd_raw:
-        wd_norm = os.path.normcase(os.path.normpath(wd_raw.replace("/", "\\")))
-        if wd_norm == expected_root and script_name.lower() in args_raw.lower():
+        wd_norm = os.path.normpath(wd_raw.replace("\\", "/")).replace("\\", "/").rstrip("/").lower()
+        if wd_norm == root_fwd and script_name.lower() in args_norm:
             return True
     return False
 

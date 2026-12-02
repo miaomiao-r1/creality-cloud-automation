@@ -163,6 +163,21 @@ try:
     check("_task_targets_current_dir 识别其他目录任务为 False",
           not us._task_targets_current_dir(other_task, "creality_checkin.py"))
 
+    posix_cur = {
+        "exists": True,
+        "arguments": '"/home/runner/app/creality_checkin.py"',
+        "workDir": "/home/runner/app",
+    }
+    posix_other = {
+        "exists": True,
+        "arguments": '"/home/runner/other/creality_checkin.py"',
+        "workDir": "/home/runner/other",
+    }
+    check("_task_targets_current_dir 兼容正斜杠 POSIX 路径匹配",
+          us._task_targets_current_dir(posix_cur, "creality_checkin.py", base_dir="/home/runner/app"))
+    check("_task_targets_current_dir 识别其他 POSIX 目录任务为 False",
+          not us._task_targets_current_dir(posix_other, "creality_checkin.py", base_dir="/home/runner/app"))
+
     # 3. 首次登录自动创建（两个任务均不存在 -> 创建并记录 auto_created 通知）
     us.sys.platform = "win32"
     sched = FakeTaskScheduler()
