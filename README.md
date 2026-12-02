@@ -196,7 +196,7 @@ Register-ScheduledTask -TaskName "CrealityGoodsWatch" -Action $WatchAction -Trig
 
 请严格按以下顺序执行：
 1. 检查当前环境的 Python 运行时（优先使用目录内 runtime\python.exe，否则检查系统 Python 3.8+）以及本机是否安装 Microsoft Edge 或 Chrome；本项目纯标准库实现，不要创建多余第三方依赖安装命令。
-2. 运行全部 11 个本地桩回归测试确认代码健康：
+2. 运行全部 12 个本地桩回归测试确认代码健康：
    - python -B tests/test_auth_flow.py
    - python -B tests/test_backoff_jitter.py
    - python -B tests/test_boost.py
@@ -206,10 +206,11 @@ Register-ScheduledTask -TaskName "CrealityGoodsWatch" -Action $WatchAction -Trig
    - python -B tests/test_multi_account.py
    - python -B tests/test_notify_no_window.py
    - python -B tests/test_notify_toggle.py
+   - python -B tests/test_risk_hardening.py
    - python -B tests/test_scheduled_tasks.py
    - python -B tests/test_target_autobuy.py
 3. 确保 goods_watch.json 如缺失则通过 watch_goods.ensure_watch_cfg() 初始化为安全默认值（必须保持 auto_buy=false，绝不能擅自开启任何商品的自动购买）。
-4. 询问我是否需要注册 Windows 计划任务（CrealityDailySignin 每日 08:30 签到、CrealityGoodsWatch 每 5 分钟触发 --once）；若未提前注册，后续在 Windows Web 控制台首次登录成功后也会自动创建并提示，且支持页面一键清除。
+4. 询问我是否需要注册 Windows 计划任务（CrealityDailySignin 每日 08:30 签到、CrealityGoodsWatch 每 1 分钟触发 --once 并由内部 _next_check 抖动节流）；若未提前注册，后续在 Windows Web 控制台首次登录成功后也会自动创建并提示，且支持页面一键清除。
 5. 保持 Web 控制台仅绑定 127.0.0.1:8765（禁止暴露到 0.0.0.0 或公网），不要提交或打印 config.json 中的任何 model_token。
 6. 最后运行 start_ui.bat（或 python ui_server.py）打开 http://127.0.0.1:8765，指导我在首次引导页面点击“打开创想云登录窗口”完成 crealitycloud.cn 登录并自动跳转到主界面。
 ```
@@ -218,9 +219,9 @@ Register-ScheduledTask -TaskName "CrealityGoodsWatch" -Action $WatchAction -Trig
 
 ```text
 请帮我在当前 Linux/macOS 环境部署 Creality Cloud Automation：
-1. 检查 python3 >= 3.8 并逐一运行 tests/ 下全部 11 个回归测试（tests/test_*.py）。
+1. 检查 python3 >= 3.8 并逐一运行 tests/ 下全部 12 个回归测试（tests/test_*.py）。
 2. 初始化 goods_watch.json（保持 auto_buy=false），不要暴露 127.0.0.1:8765 以外的监听地址。
-3. 帮我生成并核对 crontab 条目：每天 08:30 运行 creality_checkin.py，每 5 分钟运行 watch_goods.py --once。
+3. 帮我生成并核对 crontab 条目：每天 08:30 运行 creality_checkin.py，每 1 分钟运行 watch_goods.py --once（由内部 _next_check 节流）。
 4. 启动 python3 ui_server.py --no-open，并提示我在需要配置凭证时访问本地面板通过“手动粘贴凭证”验证登录。
 ```
 
@@ -246,7 +247,7 @@ creality-cloud-automation/
 ├── docs/
 │   ├── assets/                   # 脱敏界面截图、demo.gif 与 Social Preview 封面图
 │   └── 项目树.md                  # 维护文件清单
-├── tests/                        # 11 个纯标准库本地桩回归测试
+├── tests/                        # 12 个纯标准库本地桩回归测试
 ├── start_ui.bat                  # Windows 启动 Web 控制台入口（自动识别 runtime/venv）
 ├── signin.bat                    # Windows 单次签到入口
 ├── start_watch.bat               # Windows 静默启动监控入口
@@ -258,7 +259,7 @@ creality-cloud-automation/
 
 ## 回归测试
 
-`tests/` 目录包含 11 个纯标准库回归测试（所有外部接口与浏览器调试连接均为本地桩替换，**不会发起真实网络请求、不会消耗抽奖次数、不会修改仓库根配置**）：
+`tests/` 目录包含 12 个纯标准库回归测试（所有外部接口与浏览器调试连接均为本地桩替换，**不会发起真实网络请求、不会消耗抽奖次数、不会修改仓库根配置**）：
 
 ```bash
 python -B tests/test_auth_flow.py
@@ -270,6 +271,7 @@ python -B tests/test_lottery_batch.py
 python -B tests/test_multi_account.py
 python -B tests/test_notify_no_window.py
 python -B tests/test_notify_toggle.py
+python -B tests/test_risk_hardening.py
 python -B tests/test_scheduled_tasks.py
 python -B tests/test_target_autobuy.py
 ```

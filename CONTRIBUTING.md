@@ -33,6 +33,7 @@ python -B tests/test_lottery_batch.py
 python -B tests/test_multi_account.py
 python -B tests/test_notify_no_window.py
 python -B tests/test_notify_toggle.py
+python -B tests/test_risk_hardening.py
 python -B tests/test_scheduled_tasks.py
 python -B tests/test_target_autobuy.py
 ```

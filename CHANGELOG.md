@@ -4,6 +4,15 @@
 
 ## [Unreleased]
 
+## [1.2.1] — 2026-12-02
+
+### 上游风控防护与请求频率加固
+
+- **HTTP 429 与风控拦截码即时熔断**（`creality_checkin.py`、`watch_goods.py`、`lottery.py`、`ui_server.py`）：全链路保留 HTTP 状态码、`rate_limited` 标记与 `Retry-After`；签到、目录拉取、自动下单与批量抽奖遇 HTTP 429 或风控关键词拦截立即熔断/停批并告警，不再硬重试或跨号盲目轮询；`creality_checkin.py` 新增 `EXIT_RISK_BLOCKED = 4` 并中断同批次后续账号签到。
+- **轮询节拍与并发突发控制**（`watch_goods.py`、`ui_server.py`、`lottery.py`）：Windows 监控计划任务触发周期改为 `1` 分钟交由内部 `_next_check`（`180s ± 30%` 抖动）节流，避免 `5` 分钟周期架空随机抖动；`--once` 路径纳入 `only_instance()` 互斥锁防止叠跑重复下单；监控轮询下限 `>= 30s`、退避增设 `[0.85, 1.25]` 抖动（默认上限 `120` 分钟）与 `episodes` 逐次衰减；同账号多商品下单批内随机间隔 `2–5s` 并轮内复用收货地址，多账号下单错峰拉大至 `15–45s`，取消 `buy_daily_limit = 0` 的无限语义；极速抽奖改为 `0.8–1.4s` 随机抖动。
+- **面板流量抑制、DUID 一致与协议细节对齐**（`ui_server.py`、`account_store.py`、`auth_manager.py`）：`prewarm` 在面板空闲 `10` 分钟后自动暂停预热；商品缓存按账号分桶，下单与加监控优先复用原始字典缓存并增加 `60s` 异常失败冷却；`POST /api/action` 高敏写动作加 `_action_lock`，`refresh` 增加 `10s` 节流；浏览器与手动登录校验及落盘复用同一 `device_id` 消除 DUID 漂移；`GET` 请求省略 `Content-Type` 并按接口自动匹配 `Referer`；新增纯本地跨账号同地址/手机号复用提示（`address_reuse_warning`）。
+- **测试与文档同步**：新增 `tests/test_risk_hardening.py`（全套共 **12 个**离线回归测试），同步更新 `docs/合规与风险说明.md`、`docs/项目树.md`、`README.md` 与 `CONTRIBUTING.md`。
+
 ## [1.2.0] — 2026-12-01
 
 ### 个人/家庭多账号本地隔离管理
